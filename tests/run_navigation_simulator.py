@@ -117,7 +117,7 @@ def main():
             "-fobjc-arc", "-fblocks", "-DFDM_TESTING=1", "-Wall", "-Wextra", "-Isrc",
             "-mios-simulator-version-min=14.0",
             "-framework", "UIKit", "-framework", "Foundation", "-framework", "WebKit",
-            "-framework", "QuickLook", "-framework", "Security", "-framework", "ImageIO",
+            "-framework", "QuickLook", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "ImageIO",
             "-framework", "CoreGraphics", "-framework", "QuartzCore",
         ]
         # Every shipped module except FocusDM.m: its constructor installs hooks on the real host

@@ -54,7 +54,7 @@ def main():
                "-fobjc-arc", "-fblocks", "-DFDM_TESTING=1", "-Wall", "-Wextra", "-Isrc",
                "-mios-simulator-version-min=14.0", "-framework", "UIKit", "-framework", "Foundation",
                "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "ImageIO", "-framework", "QuickLook",
-               "-framework", "WebKit", "-framework", "Security", "-lsqlite3"]
+               "-framework", "WebKit", "-framework", "Security", "-framework", "LocalAuthentication", "-lsqlite3"]
     command.extend(str(path.relative_to(root)) for path in sorted((root / "src").glob("*.m")))
     command.extend(["tests/icons_regression.m", "tests/forms_regression.m",
                     "tests/settings_regression.m", "tests/download_ui_regression.m",

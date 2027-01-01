@@ -10,6 +10,7 @@ class PasswordManagerContracts(unittest.TestCase):
     def setUpClass(cls):
         cls.store = (ROOT / "src/FDMPasswordStore.m").read_text(encoding="utf-8")
         cls.store_h = (ROOT / "src/FDMPasswordStore.h").read_text(encoding="utf-8")
+        cls.auth = (ROOT / "src/FDMPasswordAuth.m").read_text(encoding="utf-8")
         cls.ui = (ROOT / "src/FDMPasswordsViewController.m").read_text(encoding="utf-8")
         cls.host = (ROOT / "src/FocusDM.m").read_text(encoding="utf-8")
         cls.navigation = (ROOT / "src/FDMPageNavigation.m").read_text(encoding="utf-8")
@@ -36,7 +37,7 @@ class PasswordManagerContracts(unittest.TestCase):
     def test_password_is_never_trimmed_or_logged(self):
         self.assertIn("FDMPasswordRecordPasswordKey: password,", self.store)
         self.assertNotIn("password = FDMPasswordTrim", self.store)
-        for source in (self.store, self.ui):
+        for source in (self.store, self.auth, self.ui):
             self.assertNotIn("NSLog", source)
             self.assertNotIn("os_log", source)
         self.assertIn("FDMPasswordRecordPasswordKey: _passwordField.text ?: @\"\"", self.ui)
@@ -59,6 +60,21 @@ class PasswordManagerContracts(unittest.TestCase):
         list_part = cell.split('if (indexPath.section == 1)', 1)[0] + cell.split('if (!_available || _passwords.count == 0)', 1)[1].split('@end', 1)[0]
         self.assertNotIn("FDMPasswordRecordPasswordKey", list_part)
 
+    def test_reveal_requires_device_authentication(self):
+        self.assertIn("LAPolicyDeviceOwnerAuthentication", self.auth)
+        self.assertNotIn("LAPolicyDeviceOwnerAuthenticationWithBiometrics", self.auth)
+        self.assertIn("canEvaluatePolicy:", self.auth)
+        self.assertIn("localizedReason:reason reply:", self.auth)
+        self.assertIn("dispatch_async(dispatch_get_main_queue()", self.auth)
+        self.assertIn("#import <LocalAuthentication/LocalAuthentication.h>", self.auth)
+        self.assertIn("#ifdef FDM_TESTING", self.auth)
+        self.assertIn("FDMPasswordAuth authenticateWithReason:", self.ui)
+        self.assertIn("FDMPasswordAuthIsCancellation(error)", self.ui)
+        self.assertIn("finishAuthenticationWithSuccess:", self.ui)
+        self.assertIn("_authenticationInProgress", self.ui)
+        for relative in (".github/workflows/build.yml", "tests/run_icons_simulator.py", "tests/run_navigation_simulator.py"):
+            self.assertIn("LocalAuthentication", (ROOT / relative).read_text(encoding="utf-8"))
+
     def test_settings_row_and_native_navigation_are_wired(self):
         self.assertIn('FDMPasswordsLink = @"focusdm://passwords"', self.host)
         self.assertIn('@{@"title": @"密码管理", @"link": FDMPasswordsLink}', self.host)
@@ -74,7 +90,8 @@ class PasswordManagerContracts(unittest.TestCase):
         fixture = (ROOT / "tests/password_regression.m").read_text(encoding="utf-8")
         for token in ("@interface PasswordManager", "@interface PasswordModel", "FDMPasswordStore addPasswordWithFields",
                       "FDMPasswordStore updatePasswordWithID", "FDMPasswordStore deletePasswordWithID",
-                      "FDMPasswordStore clearAllPasswordsWithError", "FDMFakeRejectWrites", "FDMPasswordRevealButton"):
+                      "FDMPasswordStore clearAllPasswordsWithError", "FDMFakeRejectWrites", "FDMPasswordRevealButton",
+                      "FDMPasswordAuth setAuthenticationHandlerForTesting"):
             self.assertIn(token, fixture)
 
 

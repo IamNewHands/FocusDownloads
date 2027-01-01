@@ -2,7 +2,9 @@
 // verified PasswordManager/PasswordModel behavior over the shared NSUserDefaults suite;
 // they do not exercise the real Focus app or a device.
 #import <UIKit/UIKit.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <objc/message.h>
+#import "FDMPasswordAuth.h"
 #import "FDMPasswordStore.h"
 #import "FDMNativePages.h"
 #import "FDMPageNavigation.h"
@@ -249,7 +251,7 @@ void FDMRunPasswordRegressionTests(void) {
     NSCAssert(swipe.actions.count == 1 && [swipe.actions.firstObject.title isEqualToString:@"删除"] && swipe.actions.firstObject.style == UIContextualActionStyleDestructive && !swipe.performsFirstActionWithFullSwipe, @"swipe delete requires confirmation");
     NSCAssert([list tableView:list.tableView trailingSwipeActionsConfigurationForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:1]] == nil, @"clear-all row is not swipe-deletable");
 
-    // UI: edit page prefill, reveal toggle preserves text, and commit updates the same id.
+    // UI: edit page prefill, reveal requires device authentication, and commit updates the same id.
     FDMPasswordEditViewController *edit = [[FDMPasswordEditViewController alloc] initWithPassword:updated];
     NSCAssert(FDMIsOwnedPage(edit), @"editor uses native owned-page chrome");
     [edit loadViewIfNeeded];
@@ -266,10 +268,43 @@ void FDMRunPasswordRegressionTests(void) {
     NSCAssert(secretField.secureTextEntry, @"password starts masked");
     UIButton *reveal = (UIButton *)secretField.rightView;
     NSCAssert([reveal isKindOfClass:UIButton.class] && [reveal.accessibilityIdentifier isEqualToString:@"FDMPasswordRevealButton"], @"reveal control exists");
+    __block NSInteger authCalls = 0;
+    __block NSString *authReason = nil;
+    __block FDMPasswordAuthCompletion pendingAuth = nil;
+    [FDMPasswordAuth setAuthenticationHandlerForTesting:^(NSString *reason, FDMPasswordAuthCompletion completion) {
+        authCalls += 1;
+        authReason = [reason copy];
+        pendingAuth = [completion copy];
+    }];
     [reveal sendActionsForControlEvents:UIControlEventTouchUpInside];
-    NSCAssert(!secretField.secureTextEntry && [secretField.text isEqualToString:@"new-password"], @"reveal keeps the saved password intact");
+    NSCAssert(authCalls == 1 && authReason.length > 0 && pendingAuth != nil, @"revealing requests device authentication with a reason");
+    NSCAssert(secretField.secureTextEntry && !reveal.enabled && [secretField.text isEqualToString:@"new-password"], @"password stays masked while verification is pending");
     [reveal sendActionsForControlEvents:UIControlEventTouchUpInside];
-    NSCAssert(secretField.secureTextEntry && [secretField.text isEqualToString:@"new-password"], @"hide keeps the saved password intact");
+    NSCAssert(authCalls == 1, @"repeated taps while pending do not start a second prompt");
+    pendingAuth(YES, nil);
+    pendingAuth = nil;
+    NSCAssert(!secretField.secureTextEntry && reveal.enabled && [secretField.text isEqualToString:@"new-password"], @"successful verification reveals the saved password");
+    [reveal sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(secretField.secureTextEntry && authCalls == 1 && [secretField.text isEqualToString:@"new-password"], @"hide needs no new prompt and keeps the saved password intact");
+    [FDMPasswordAuth setAuthenticationHandlerForTesting:^(NSString *reason, FDMPasswordAuthCompletion completion) {
+        (void)reason;
+        authCalls += 1;
+        NSError *cancelled = [NSError errorWithDomain:LAErrorDomain code:LAErrorUserCancel userInfo:nil];
+        completion(NO, cancelled);
+    }];
+    authCalls = 0;
+    [reveal sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(authCalls == 1 && secretField.secureTextEntry && reveal.enabled && [secretField.text isEqualToString:@"new-password"], @"cancelled verification keeps the password hidden");
+    [FDMPasswordAuth setAuthenticationHandlerForTesting:^(NSString *reason, FDMPasswordAuthCompletion completion) {
+        (void)reason;
+        authCalls += 1;
+        NSError *failed = [NSError errorWithDomain:LAErrorDomain code:LAErrorAuthenticationFailed userInfo:nil];
+        completion(NO, failed);
+    }];
+    authCalls = 0;
+    [reveal sendActionsForControlEvents:UIControlEventTouchUpInside];
+    NSCAssert(authCalls == 1 && secretField.secureTextEntry && reveal.enabled && [secretField.text isEqualToString:@"new-password"], @"failed verification keeps the password hidden");
+    [FDMPasswordAuth setAuthenticationHandlerForTesting:nil];
     userField.text = @"alice-ui";
     secretField.text = @"ui-password";
     formField.text = @" https://example.com/submit ";

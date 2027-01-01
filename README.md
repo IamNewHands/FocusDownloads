@@ -77,7 +77,8 @@
 - **统一管理入口**：在「设置 → 进阶功能」中新增「密码管理」原生二级页面，读取并维护宿主网页设置「自动保存密码」写入的同一份记录。
 - **完整增删改查**：列表按网站主机名与用户名展示（不显示密码）；支持右上角 `+` 手工新增、点击条目查看与修改、显示/隐藏密码、左滑删除单条，以及底部红色「清除所有保存的密码」。
 - **高级可选字段**：可填写表单提交地址、用户名输入框与密码输入框的 `name / id` 选择器，便于自动填充命中复杂登录表单。
-- **安全与校验**：主机名自动规范化，必填项与重复「网站 + 用户名」写入前校验，写入后回读确认；密码原样保存不裁剪、不写日志。数据沿用宿主 `com.focus.passwordmanager` 域的明文本地存储，不随数据备份导出，清除前会二次确认。
+- **显示前身份验证**：点击「显示」时调用系统 `LocalAuthentication`（优先 Face ID / 触控 ID，可回退设备密码）；取消或验证失败保持隐藏，验证通过才显示，隐藏无需再次验证。
+- **安全与校验**：主机名自动规范化，必填项与重复「网站 + 用户名」写入前校验，写入后回读确认；密码原样保存不裁剪、不写日志。数据沿用宿主 `com.focus.passwordmanager` 域的明文本地存储，不随数据备份导出，清除前会二次确认；生物识别只保护界面查看，不改变静态存储格式。
 
 ---
 
@@ -125,6 +126,7 @@ FocusDownloads/
 │   ├── FDMBackupRepositoryScripts.m      # 用户脚本源码与元数据仓储
 │   ├── FDMBackupRepositorySearch.m       # 搜索引擎自定义配置仓储
 │   ├── FDMPasswordStore.[h|m]     # 已保存密码存储封装、校验与回读确认
+│   ├── FDMPasswordAuth.[h|m]      # 显示密码前的 Face ID / 设备密码验证
 │   └── FDMPasswordsViewController.m # 密码列表、新增与编辑界面
 ├── tests/                          # 完整测试套件（原生编译测试 + Python 验证）
 │   ├── test_v20_contracts.py       # 核心架构契约与接口覆盖测试
@@ -167,7 +169,7 @@ FocusDownloads/
 | `FDMAdBlockUpdater` | **规则每日更新**。周期性自动更新去广告拦截规则，保持规则库最新。 |
 | `FDMBackup*` 系列 | **完整数据备份生态**。包含协调器、读取屏障、事务恢复机制与 5 大实体仓储（书签、策略、偏好、脚本、搜索），确保备份与还原 100% 可靠。 |
 | `FDMNavigation` / `FDMNativePages` | **导航与视图打磨**。修正 Focus 原生导航栈在呈现自建页面时的视觉瑕疵，确保转场动画、标题栏与返回手势与原生完全一致。 |
-| `FDMPasswordStore` / `FDMPasswordsViewController` | **保存密码管理**。封装宿主 `PasswordManager` 的读取、新增、修改、删除与清空，并提供原生列表与编辑页面（主机名规范化、重复校验、写入回读确认、密码不落日志）。 |
+| `FDMPasswordStore` / `FDMPasswordAuth` / `FDMPasswordsViewController` | **保存密码管理**。封装宿主 `PasswordManager` 的读取、新增、修改、删除与清空，提供原生列表与编辑页面（主机名规范化、重复校验、写入回读确认、密码不落日志）；显示密码前通过 `LocalAuthentication` 验证 Face ID / 触控 ID 或设备密码。 |
 
 ### 打包与补丁工具 (`tools/`)
 
@@ -181,7 +183,7 @@ FocusDownloads/
 ### 测试套件 (`tests/`)
 
 - **Python 契约测试 (`test_*.py`)**：快速在本地验证源码中所有对外常量、选择器动态解析、无硬编码符号依赖、UI 控件布局约束及打包管道逻辑（共 100+ 项测试用例，本地运行秒级完成）。
-- **保存密码回归 (`password_regression.m`)**：使用与宿主行为一致的 `PasswordManager` / `PasswordModel` 测试替身（共用同一 NSUserDefaults suite），覆盖增删改查、重复与非法输入、宿主忽略写入时的回读失败、列表展示、密码显示/隐藏与编辑器提交。
+- **保存密码回归 (`password_regression.m`)**：使用与宿主行为一致的 `PasswordManager` / `PasswordModel` 测试替身（共用同一 NSUserDefaults suite），覆盖增删改查、重复与非法输入、宿主忽略写入时的回读失败、列表展示、显示前的身份验证（等待、成功、取消、失败、防重复弹窗）与编辑器提交。
 - **Objective-C 原生回归测试 (`*_regression.m`)**：在 macOS / iOS 模拟器环境中直接编译运行，针对 SQLite 数据事务、并发下载多断点恢复、WebKit 导航请求重定向以及 Retina 图标抗锯齿渲染等核心逻辑进行严格的功能回溯。
 
 ---

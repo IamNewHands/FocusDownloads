@@ -1,10 +1,31 @@
 #import "FDMNativePages.h"
+#import "FDMPasswordAuth.h"
 #import "FDMPasswordStore.h"
 #import "FDMCommon.h"
 #import "FDMPageNavigation.h"
+#import <LocalAuthentication/LocalAuthentication.h>
 
 static NSString *FDMPasswordTrimmedText(UITextField *field) {
     return [(field.text ?: @"") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+static BOOL FDMPasswordAuthIsCancellation(NSError *error) {
+    if (![error.domain isEqualToString:LAErrorDomain]) return NO;
+    return error.code == LAErrorUserCancel || error.code == LAErrorSystemCancel || error.code == LAErrorAppCancel;
+}
+
+static NSString *FDMPasswordAuthFailureMessage(NSError *error) {
+    if ([error.domain isEqualToString:LAErrorDomain]) {
+        switch (error.code) {
+            case LAErrorPasscodeNotSet: return @"请先在系统设置中为设备设置密码。";
+            case LAErrorBiometryNotAvailable:
+            case LAErrorBiometryNotEnrolled: return @"设备未启用 Face ID 或触控 ID，请使用设备密码验证。";
+            case LAErrorBiometryLockout: return @"生物识别已锁定，请使用设备密码验证。";
+            case LAErrorAuthenticationFailed: return @"身份验证失败，密码仍保持隐藏。";
+            default: break;
+        }
+    }
+    return error.localizedDescription.length ? error.localizedDescription : @"身份验证失败，密码仍保持隐藏。";
 }
 
 #pragma mark - editable field cell
@@ -225,6 +246,7 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
 
 @interface FDMPasswordEditViewController () <UITextFieldDelegate>
 - (BOOL)commitPasswordWithError:(NSError * _Nullable * _Nullable)error;
+- (void)finishAuthenticationWithSuccess:(BOOL)success error:(NSError *)error;
 @end
 
 @implementation FDMPasswordEditViewController {
@@ -238,6 +260,7 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
     UITextField *_passwordFieldField;
     UIButton *_revealButton;
     BOOL _passwordVisible;
+    BOOL _authenticationInProgress;
 }
 
 - (instancetype)initWithPassword:(NSDictionary<NSString *, NSString *> *)password {
@@ -292,6 +315,7 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
     _revealButton.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     _revealButton.accessibilityIdentifier = @"FDMPasswordRevealButton";
     [_revealButton addTarget:self action:@selector(togglePasswordVisibility) forControlEvents:UIControlEventTouchUpInside];
+    _revealButton.accessibilityHint = @"显示前需要验证设备密码或生物识别";
     _passwordField.rightView = _revealButton;
     _passwordField.rightViewMode = UITextFieldViewModeAlways;
     [self updateRevealButton];
@@ -304,10 +328,11 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
 - (void)updateRevealButton {
     [_revealButton setTitle:(_passwordVisible ? @"隐藏" : @"显示") forState:UIControlStateNormal];
     _revealButton.accessibilityLabel = _passwordVisible ? @"隐藏密码" : @"显示密码";
+    _revealButton.accessibilityHint = _passwordVisible ? nil : @"显示前需要验证设备密码或生物识别";
 }
 
-- (void)togglePasswordVisibility {
-    _passwordVisible = !_passwordVisible;
+- (void)setPasswordVisible:(BOOL)visible {
+    _passwordVisible = visible;
     NSString *text = _passwordField.text ?: @"";
     _passwordField.secureTextEntry = !_passwordVisible;
     // Reassigning avoids UIKit dropping the existing value after a secure-entry toggle.
@@ -316,6 +341,35 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
         _passwordField.text = text;
     }
     [self updateRevealButton];
+}
+
+- (void)togglePasswordVisibility {
+    if (_passwordVisible) {
+        [self setPasswordVisible:NO];
+        return;
+    }
+    if (_authenticationInProgress) return;
+    _authenticationInProgress = YES;
+    _revealButton.enabled = NO;
+    __weak typeof(self) weakSelf = self;
+    [FDMPasswordAuth authenticateWithReason:@"验证身份以显示已保存的密码" completion:^(BOOL success, NSError *error) {
+        typeof(self) owner = weakSelf;
+        if (!owner) return;
+        [owner finishAuthenticationWithSuccess:success error:error];
+    }];
+}
+
+- (void)finishAuthenticationWithSuccess:(BOOL)success error:(NSError *)error {
+    _authenticationInProgress = NO;
+    _revealButton.enabled = YES;
+    if (success) {
+        [self setPasswordVisible:YES];
+        return;
+    }
+    if (FDMPasswordAuthIsCancellation(error)) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法验证身份" message:FDMPasswordAuthFailureMessage(error) preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    if (self.view.window) [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -342,7 +396,7 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
     return section == 0 ? @"网站与账号" : @"高级（可选）";
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"保存后，网页下次请求自动填充时即可使用。";
+    if (section == 0) return @"保存后，网页下次请求自动填充时即可使用。显示密码前需验证设备密码或生物识别。";
     return @"通常留空即可。若自动填充未命中网页输入框，可填写表单提交地址，或输入框的 name / id 选择器。";
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
