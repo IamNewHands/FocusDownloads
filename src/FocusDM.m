@@ -105,8 +105,6 @@ static BOOL FDMSetSettingsValue(id row, NSString *key, id value) {
 // A task-owned type takes its ordinary SettingCell branch without inheriting VIP behavior.
 static const int FDMSettingsRowType = 0x46444d;
 
-static char FDMSettingsInstalledKey;
-
 static BOOL FDMShouldHideSettingsRow(id row, NSString *headerTitle) {
     if (!row) return NO;
     
@@ -182,18 +180,6 @@ static void FDMEnsureSettingsRows(UIViewController *controller) {
         if (![model isKindOfClass:NSMutableArray.class]) return;
         NSMutableArray *sections = model;
         NSArray<NSDictionary *> *entries = FDMSettingsEntries();
-        // Rows are installed once per controller; later appearances and updates skip the rebuild
-        // and its per-row localization lookups unless the host dropped one of the links.
-        if (objc_getAssociatedObject(controller, &FDMSettingsInstalledKey)) {
-            NSMutableSet<NSString *> *installed = [NSMutableSet set];
-            for (id section in sections) if ([section isKindOfClass:NSArray.class]) for (id row in section) {
-                NSString *link = FDMString(FDMValue(row, @"link"));
-                if (link.length) [installed addObject:link];
-            }
-            BOOL complete = YES;
-            for (NSDictionary *entry in entries) if (![installed containsObject:entry[@"link"]]) { complete = NO; break; }
-            if (complete) return;
-        }
         NSInteger selected = -1;
         NSString *advanced = [NSBundle.mainBundle localizedStringForKey:@"setting.advance.title" value:@"进阶功能" table:nil];
         if ([headers isKindOfClass:NSArray.class]) {
@@ -289,7 +275,6 @@ static void FDMEnsureSettingsRows(UIViewController *controller) {
         
         UITableView *table = FDMValue(controller, @"tableView");
         if (changed && [table isKindOfClass:UITableView.class]) [table reloadData];
-        objc_setAssociatedObject(controller, &FDMSettingsInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (NSException *exception) { FDMLog(@"settings rows failed %@", exception.reason); }
 }
 
