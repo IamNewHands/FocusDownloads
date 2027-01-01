@@ -206,7 +206,8 @@ static BOOL FDMSettingsModelCurrent(NSMutableArray *sections, id headers, NSInte
                     id actual = FDMValue(row, key);
                     if (expected ? ![expected isEqual:actual] : actual != nil) return NO;
                 }
-                if (![seenLinks addObject:link]) return NO;
+                if ([seenLinks containsObject:link]) return NO;
+                [seenLinks addObject:link];
                 continue;
             }
             if (index == (NSUInteger)selected && rowIndex >= entryStart) return NO;
