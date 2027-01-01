@@ -774,7 +774,12 @@ static void FDMIconSetup(id owner, SEL selector, id model) {
     if (original) ((void (*)(id, SEL, id))original)(owner, selector, model);
     FDMActiveIconBinding = previous;
     if (!FDMIconBindingCurrent(binding, 0)) return;
-    if (binding.requested) { if (binding.lastSource) FDMStopIconSpinner(binding); return; }
+    if (binding.requested) {
+        // The image request already configured this binding with its thumbnail context. Do not
+        // recompute the display key with nil context while an async disk hit is still pending.
+        if (binding.lastSource) FDMStopIconSpinner(binding);
+        return;
+    }
     FDMIconConfigureDisplay(binding, nil, nil);
     if (!text.hidden && view.hidden) {
         binding.lastSource = @"native-text";
