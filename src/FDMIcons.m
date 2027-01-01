@@ -180,13 +180,7 @@ static dispatch_semaphore_t FDMAsyncWarmGate;
     [_snapshotLock unlock];
     if (!blocks.count) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-#ifdef FDM_TESTING
-        NSLog(@"FDMIconWarm: running %lu deferred callback(s)", (unsigned long)blocks.count);
-#endif
         for (dispatch_block_t block in blocks) block();
-#ifdef FDM_TESTING
-        NSLog(@"FDMIconWarm: deferred callbacks returned");
-#endif
     });
 }
 
@@ -663,9 +657,6 @@ static void FDMIconRequestNetwork(id view, SEL selector, NSURL *url, UIImage *pl
 // Resolves one binding against the published snapshot: typed cache hit first, network only on a true miss.
 static void FDMIconResolveCachedOrNetwork(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
                                           NSDictionary *context, id progress, id completed, FDMIconBinding *binding, NSUInteger serial) {
-#ifdef FDM_TESTING
-    NSLog(@"FDMIconResolve: begin serial=%lu", (unsigned long)serial);
-#endif
     if (!FDMIconBindingCurrent(binding, serial)) return;
     NSString *source = nil;
     NSDictionary *fallback = [[FDMIconStore shared] recordForKey:FDMIconDigest([binding.baseKey stringByAppendingString:@"|text"]) source:&source];
@@ -673,9 +664,6 @@ static void FDMIconResolveCachedOrNetwork(id view, SEL selector, NSURL *url, UII
         binding.lastSource = source;
         [[FDMIconStore shared] markApplied:fallback[@"key"] source:source success:YES];
         FDMLog(@"icon: hit=%@ applied=text %@", source, FDMRedactedURL(binding.page));
-#ifdef FDM_TESTING
-        NSLog(@"FDMIconResolve: text applied");
-#endif
         return;
     }
     NSDictionary *record = [[FDMIconStore shared] recordForKey:binding.entryKey source:&source];
@@ -685,9 +673,6 @@ static void FDMIconResolveCachedOrNetwork(id view, SEL selector, NSURL *url, UII
             binding.lastSource = source;
             [[FDMIconStore shared] markApplied:record[@"key"] source:source success:YES];
             FDMLog(@"icon: hit=%@ applied=bitmap %@", source, FDMRedactedURL(binding.page));
-#ifdef FDM_TESTING
-            NSLog(@"FDMIconResolve: bitmap applied");
-#endif
             return;
         }
         if (!cached) {
@@ -709,9 +694,6 @@ static void FDMIconResolveCachedOrNetwork(id view, SEL selector, NSURL *url, UII
             return;
         }
     }
-#ifdef FDM_TESTING
-    NSLog(@"FDMIconResolve: request network serial=%lu", (unsigned long)serial);
-#endif
     FDMIconRequestNetwork(view, selector, url, placeholder, options, context, progress, completed, binding, serial);
 }
 
@@ -732,16 +714,10 @@ static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeho
         // load finishes is not a cache miss; defer resolution until the published snapshot is ready.
         __weak FDMIconBinding *weakBinding = binding;
         [store whenReady:^{
-#ifdef FDM_TESTING
-            NSLog(@"FDMIconWarm: resolving deferred binding serial=%lu current=%d", (unsigned long)serial, FDMIconBindingCurrent(weakBinding, serial));
-#endif
             FDMIconBinding *current = weakBinding;
             if (!FDMIconBindingCurrent(current, serial)) return;
             current.cacheEpoch = [[FDMIconStore shared] epochForBase:current.baseKey];
             FDMIconResolveCachedOrNetwork(view, selector, url, placeholder, options, context, progress, completed, current, serial);
-#ifdef FDM_TESTING
-            NSLog(@"FDMIconWarm: deferred resolve returned serial=%lu", (unsigned long)serial);
-#endif
         }];
         return;
     }

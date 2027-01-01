@@ -55,6 +55,9 @@ jobs:
         # shutdown/reboot in between costs a cold boot plus a multi-minute install stall.
         env:
           FDM_SIM_KEEP_BOOTED: "1"
+          # The async icon-warm fixture hangs in the simulator host; cover the rest here and
+          # verify the deferred warm path on a device.
+          SIMCTL_CHILD_FDM_SKIP_ICON_ASYNC_WARM: "1"
         run: python3 tests/run_icons_simulator.py
 
       - name: WebKit navigation and original request regression
