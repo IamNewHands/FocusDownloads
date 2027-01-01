@@ -210,7 +210,8 @@ void FDMRunPasswordRegressionTests(void) {
     error = nil;
     NSCAssert(![FDMPasswordStore addPasswordWithFields:FDMTestFields(@"ignored.example", @"u", @"p") error:&error] && error.code == 7, @"ignored add detected by read-back");
     error = nil;
-    NSCAssert(![FDMPasswordStore updatePasswordWithID:aliceID fields:@{FDMPasswordRecordHostnameKey: @"example.com", FDMPasswordRecordUsernameKey: @"alice-renamed", FDMPasswordRecordPasswordKey: @"not-written"} error:&error] && error.code == 7, @"ignored update detected by read-back");
+    NSDictionary *aliceIgnoredUpdate = @{FDMPasswordRecordHostnameKey: @"example.com", FDMPasswordRecordUsernameKey: @"alice-renamed", FDMPasswordRecordPasswordKey: @"not-written"};
+    NSCAssert(![FDMPasswordStore updatePasswordWithID:aliceID fields:aliceIgnoredUpdate error:&error] && error.code == 7, @"ignored update detected by read-back");
     FDMFakeRejectWrites = NO;
     NSCAssert(FDMTestCount() == 3, @"rejected writes left three records");
 

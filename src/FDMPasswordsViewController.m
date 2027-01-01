@@ -159,6 +159,8 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
     __weak typeof(self) weakSelf = self;
     UIContextualAction *delete = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"删除"
         handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
+            (void)action;
+            (void)view;
             done(YES);
             [weakSelf confirmDeleteRecord:record];
         }];
@@ -183,6 +185,7 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        (void)action;
         typeof(self) owner = weakSelf;
         if (!owner) return;
         NSError *error = nil;
@@ -199,6 +202,7 @@ static NSString *FDMPasswordTrimmedText(UITextField *field) {
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"清除所有" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        (void)action;
         typeof(self) owner = weakSelf;
         if (!owner) return;
         NSError *error = nil;
