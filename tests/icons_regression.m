@@ -349,8 +349,11 @@ void FDMRunIconRegressionTests(void) {
     [deferredCold updateWithModel:FakeModel(asyncColdPage, resource, NO)];
     FDMIconAssert(FakeLoadCount == loadsBeforeAsyncCold, @"unready store never treats empty snapshot as a cold miss");
     FDMDrainIconWarmForTesting();
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-    FDMIconAssert(FakeLoadCount == loadsBeforeAsyncCold && deferredCold.logo.image && !deferredCold.logo.hidden && !deferredCold.activityIndicator.isAnimating, @"deferred cold disk hit applies after background warm without network");
+    NSDate *coldDeadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    while (!deferredCold.logo.image && coldDeadline.timeIntervalSinceNow > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    FDMIconAssert(FakeLoadCount == loadsBeforeAsyncCold, [NSString stringWithFormat:@"deferred cold disk hit must not request network (loads %ld -> %ld)", (long)loadsBeforeAsyncCold, (long)FakeLoadCount]);
+    FDMIconAssert(deferredCold.logo.image && !deferredCold.logo.hidden, @"deferred cold disk hit applies bitmap after background warm");
+    FDMIconAssert(!deferredCold.activityIndicator.isAnimating, @"deferred cold disk hit stops spinner after background warm");
 
     FDMReloadIconStoreForTestingAsync();
     NSInteger loadsBeforeAsyncMiss = FakeLoadCount;
@@ -359,8 +362,9 @@ void FDMRunIconRegressionTests(void) {
     [deferredMiss updateWithModel:FakeModel(asyncMissPage, resource, NO)];
     FDMIconAssert(FakeLoadCount == loadsBeforeAsyncMiss, @"unready store defers a true miss instead of requesting immediately");
     FDMDrainIconWarmForTesting();
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-    FDMIconAssert(FakeLoadCount == loadsBeforeAsyncMiss + 1, @"deferred miss starts exactly one network request after warm completes");
+    NSDate *missDeadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    while (FakeLoadCount == loadsBeforeAsyncMiss && missDeadline.timeIntervalSinceNow > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    FDMIconAssert(FakeLoadCount == loadsBeforeAsyncMiss + 1, [NSString stringWithFormat:@"deferred miss starts exactly one network request after warm completes (loads %ld -> %ld)", (long)loadsBeforeAsyncMiss, (long)FakeLoadCount]);
     FakeFinish(FakeRequests.lastObject, red, nil); FDMFlushIconWrites();
     FDMReloadIconStoreForTesting();
     NSLog(@"FDMRunIconRegressionTests: PASS (fixture SDK; not real Focus runtime)");

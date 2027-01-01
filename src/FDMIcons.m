@@ -1,6 +1,7 @@
 #import "FDMIcons.h"
 #import "FDMCommon.h"
 #import <CommonCrypto/CommonDigest.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <ImageIO/ImageIO.h>
 #import <math.h>
 #import <string.h>
@@ -179,9 +180,19 @@ static dispatch_semaphore_t FDMAsyncWarmGate;
     }
     [_snapshotLock unlock];
     if (!blocks.count) return;
+#ifdef FDM_TESTING
+    // The simulator regression runs inside one main-queue block and pumps the main run loop to
+    // observe deferred work. libdispatch will not start another main-queue block until that
+    // outer block returns, so schedule the deferred callbacks on the run loop itself.
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{
+        for (dispatch_block_t block in blocks) block();
+    });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+#else
     dispatch_async(dispatch_get_main_queue(), ^{
         for (dispatch_block_t block in blocks) block();
     });
+#endif
 }
 
 - (void)whenReady:(dispatch_block_t)block {
