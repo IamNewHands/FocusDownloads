@@ -402,7 +402,9 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
             }
             if (!copy[@"transport"]) copy[@"transport"] = @(FDMTransportAnonymousBackground);
             if (!copy[@"replayable"]) copy[@"replayable"] = @([copy[@"method"] isEqual:@"POST"] ? NO : YES);
-            [snapshot addObject:FDMImmutableRecord(copy)];
+            // Top-level rows are immutable snapshots; nested values are replaced, never mutated,
+            // so a shallow copy avoids a deep rebuild of every row on each poll.
+            [snapshot addObject:[copy copy]];
         }
     }];
     return [snapshot copy];

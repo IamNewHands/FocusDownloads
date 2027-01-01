@@ -240,6 +240,7 @@ static NSString *FDMRowDetail(NSDictionary *row) {
     BOOL _refreshing;
     BOOL _scrolling;
     NSUInteger _refreshGeneration;
+    NSMutableDictionary<NSString *, NSDictionary *> *_historyResume;
 }
 
 - (void)viewDidLoad {
@@ -342,13 +343,27 @@ static NSString *FDMRowDetail(NSDictionary *row) {
     if (_refreshPending) [self refresh];
 }
 
+- (BOOL)historyCanResumeForRecord:(NSDictionary *)record {
+    NSString *key = FDMString(record[@"key"]);
+    if (!key.length) return NO;
+    NSString *signature = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@", record[@"resumeVaultID"] ?: @"", record[@"generation"] ?: @0,
+        record[@"state"] ?: @0, record[@"resumeRejected"] ?: @0, record[@"transport"] ?: @0,
+        record[@"resumeRelativePath"] ?: record[@"legacyResumeRelativePath"] ?: @""];
+    NSDictionary *cached = _historyResume[key];
+    if (cached && [cached[@"signature"] isEqual:signature]) return [cached[@"value"] boolValue];
+    BOOL value = [FDMEngine.shared canResumeKey:key];
+    if (!_historyResume) _historyResume = [NSMutableDictionary dictionary];
+    if (_historyResume.count > 4096) [_historyResume removeAllObjects];
+    _historyResume[key] = @{@"signature": signature, @"value": @(value)};
+    return value;
+}
 - (NSDictionary *)displayRow:(NSDictionary *)record adapter:(NSString *)adapter live:(BOOL)live {
     NSMutableDictionary *row = [record mutableCopy];
     row[@"adapter"] = adapter;
     row[@"live"] = @(live);
     BOOL resumable = NO;
     if ([row[@"state"] integerValue] != FDMStateCompleted && ![adapter isEqual:@"host"]) {
-        resumable = live && [adapter isEqual:@"engine"] ? [record[@"canResume"] boolValue] : [FDMEngine.shared canResumeKey:row[@"key"]];
+        resumable = live && [adapter isEqual:@"engine"] ? [record[@"canResume"] boolValue] : [self historyCanResumeForRecord:record];
     }
     if ([adapter isEqual:@"legacy"] && resumable && [row[@"state"] integerValue] != FDMStateCompleted) { adapter = @"engine"; row[@"adapter"] = adapter; }
     row[@"canResume"] = @([adapter isEqual:@"engine"] && resumable);

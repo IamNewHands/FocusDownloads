@@ -93,7 +93,52 @@ NSDictionary *FDMHostProjectTask(id task, NSString *key, BOOL pauseIntent, NSDic
     else if (status == 4 && !row[@"error"]) row[@"error"] = @"宿主下载失败";
     else if (status == 5 || status == 9) row[@"error"] = @"宿主已移除任务；本页只能重新下载";
     else if (status < 0 || status > 9) row[@"error"] = @"无法识别宿主下载状态；未推断为完成";
-    return FDMImmutableRecord(row);
+    return [row copy];
+}
+
+static NSDictionary *FDMHostCheapFields(id task, BOOL pauseIntent) {
+    NSMutableDictionary *fields = [NSMutableDictionary dictionary];
+    id raw = FDMValue(task, @"status");
+    NSInteger status = [raw isKindOfClass:NSNumber.class] ? [raw integerValue] : -1;
+    fields[@"hostStatus"] = @(status);
+    fields[@"state"] = @(FDMHostProjectedState(status, pauseIntent));
+    fields[@"pauseIntent"] = @(pauseIntent);
+    fields[@"pausing"] = @((pauseIntent && (status == 0 || status == 1 || status == 7 || status == 8)) || status == 8 || status == 9);
+    fields[@"speed"] = @(MAX(0, FDMDouble(task, @"speed")));
+    fields[@"progress"] = @(FDMProgressOfTask(task));
+    NSProgress *progress = FDMValue(task, @"progress");
+    long long received = [progress isKindOfClass:NSProgress.class] ? MAX(0, progress.completedUnitCount) : 0;
+    long long total = [progress isKindOfClass:NSProgress.class] ? MAX(0, progress.totalUnitCount) : 0;
+    NSURLResponse *response = FDMValue(task, @"response");
+    if (!total && [response isKindOfClass:NSURLResponse.class] && response.expectedContentLength > 0) total = response.expectedContentLength;
+    fields[@"received"] = @(received);
+    fields[@"total"] = @(total);
+    fields[@"path"] = FDMString(FDMValue(task, @"filePath")) ?: @"";
+    NSError *taskError = FDMValue(task, @"error");
+    fields[@"taskError"] = [taskError isKindOfClass:NSError.class] ? (taskError.localizedDescription ?: @"") : @"";
+    return fields;
+}
+// True only when the already-projected row is guaranteed to equal a fresh projection, so
+// the refresh loop can skip KVC projection and the persistence path entirely.
+static BOOL FDMHostRowMatchesCheap(NSDictionary *row, NSDictionary *fields) {
+    if (!row) return NO;
+    NSInteger status = [fields[@"hostStatus"] integerValue];
+    // Completion verification re-stats the owned file; keep projecting terminal success.
+    if (status == 6) return NO;
+    if (!FDMHostValuesEqual(row[@"hostStatus"], fields[@"hostStatus"])) return NO;
+    if (!FDMHostValuesEqual(row[@"state"], fields[@"state"])) return NO;
+    if (!FDMHostValuesEqual(row[@"pauseIntent"], fields[@"pauseIntent"])) return NO;
+    if (!FDMHostValuesEqual(row[@"pausing"], fields[@"pausing"])) return NO;
+    if (!FDMHostValuesEqual(row[@"progress"], fields[@"progress"])) return NO;
+    if (!FDMHostValuesEqual(row[@"speed"], fields[@"speed"])) return NO;
+    if (!FDMHostValuesEqual(row[@"received"], fields[@"received"])) return NO;
+    if (!FDMHostValuesEqual(row[@"total"], fields[@"total"])) return NO;
+    if (!FDMHostValuesEqual(FDMString(row[@"path"]) ?: @"", fields[@"path"])) return NO;
+    NSString *taskError = fields[@"taskError"];
+    if ([fields[@"pauseIntent"] boolValue]) return row[@"error"] == nil || [row[@"error"] isEqual:@""];
+    if (taskError.length) return [row[@"error"] isEqual:taskError];
+    if (status == 3 || status == 4 || status == 5 || status == 9 || status < 0 || status > 9) return NO;
+    return row[@"error"] == nil || [row[@"error"] isEqual:@""];
 }
 
 @implementation FDMHostDownloads {
@@ -169,7 +214,9 @@ NSDictionary *FDMHostProjectTask(id task, NSString *key, BOOL pauseIntent, NSDic
     NSDictionary *previous = _entries[key] ?: [FDMStore.shared recordForKey:key];
     NSNumber *status = FDMValue(task, @"status");
     if ([previous[@"state"] integerValue] == FDMStateCompleted && status.integerValue != 6) return;
-    NSDictionary *row = FDMHostProjectTask(task, key, [_paused containsObject:key] || [previous[@"pauseIntent"] boolValue], previous);
+    BOOL pauseIntent = [_paused containsObject:key] || [previous[@"pauseIntent"] boolValue];
+    if (_entries[key] && FDMHostRowMatchesCheap(previous, FDMHostCheapFields(task, pauseIntent))) return;
+    NSDictionary *row = FDMHostProjectTask(task, key, pauseIntent, previous);
     _entries[key] = row;
     [self saveRow:row];
     FDMNotifyRecordsChanged();
@@ -210,7 +257,7 @@ NSDictionary *FDMHostProjectTask(id task, NSString *key, BOOL pauseIntent, NSDic
     else {
         NSMutableDictionary *failed = [row mutableCopy];
         failed[@"actionError"] = error.localizedDescription ?: @"历史记录保存失败";
-        _entries[key] = FDMImmutableRecord(failed);
+        _entries[key] = [failed copy];
         FDMLog(@"host history save failed id=%@: %@", key, error.localizedDescription);
     }
 }
@@ -247,6 +294,7 @@ NSDictionary *FDMHostProjectTask(id task, NSString *key, BOOL pauseIntent, NSDic
             NSInteger observedStatus = [rawStatus respondsToSelector:@selector(integerValue)] ? rawStatus.integerValue : -1;
             if ([prior[@"state"] integerValue] == FDMStateCompleted && observedStatus != 6) continue;
             BOOL paused = [_paused containsObject:key] || [prior[@"pauseIntent"] boolValue];
+            if (_entries[key] && FDMHostRowMatchesCheap(prior, FDMHostCheapFields(task, paused))) continue;
             NSDictionary *row = FDMHostProjectTask(task, key, paused, prior);
             _entries[key] = row;
             [self saveRow:row];
@@ -262,7 +310,7 @@ NSDictionary *FDMHostProjectTask(id task, NSString *key, BOOL pauseIntent, NSDic
         row[@"pausing"] = @NO;
         row[@"speed"] = @0;
         row[@"statusDetail"] = @"宿主任务已离开内存；只能重新下载";
-        _entries[key] = FDMImmutableRecord(row);
+        _entries[key] = [row copy];
         [self saveRow:row];
     }
     [FDMStore.shared endBatch];
@@ -302,7 +350,7 @@ NSDictionary *FDMHostProjectTask(id task, NSString *key, BOOL pauseIntent, NSDic
     if (![FDMStore.shared upsertRecord:[self persistentRow:intent] error:error]) return NO;
     [_paused addObject:key];
     intent[@"pausing"] = @YES;
-    _entries[key] = FDMImmutableRecord(intent);
+    _entries[key] = [intent copy];
     _lastWrites[key] = @(NSDate.date.timeIntervalSince1970);
     @try { ((void (*)(id, SEL, id))objc_msgSend)(manager, cancel, task); }
     @catch (NSException *exception) {

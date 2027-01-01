@@ -173,6 +173,49 @@ static BOOL FDMShouldHideSettingsRow(id row, NSString *headerTitle) {
     return NO;
 }
 
+static BOOL FDMSettingsModelCurrent(NSMutableArray *sections, id headers, NSInteger selected,
+                                    NSArray<NSDictionary *> *entries, id template) {
+    if (sections.count != 2 || selected != 1) return NO;
+    if (![headers isKindOfClass:NSArray.class] || [headers count] != sections.count) return NO;
+    NSMutableSet<NSString *> *seenLinks = [NSMutableSet set];
+    NSUInteger entryIndex = 0;
+    for (NSUInteger index = 0; index < sections.count; index++) {
+        id section = sections[index];
+        if (![section isKindOfClass:NSArray.class] || [section count] == 0) return NO;
+        NSString *headerTitle = FDMHeaderTitle(headers[index]);
+        NSUInteger count = [section count];
+        NSUInteger entryStart = index == (NSUInteger)selected ? (count >= entries.count ? count - entries.count : 0) : count;
+        for (NSUInteger rowIndex = 0; rowIndex < count; rowIndex++) {
+            id row = section[rowIndex];
+            if ([FDMValue(row, @"isFirstInSection") boolValue] != (rowIndex == 0)) return NO;
+            if ([FDMValue(row, @"isLastInSection") boolValue] != (rowIndex + 1 == count)) return NO;
+            NSString *link = FDMString(FDMValue(row, @"link"));
+            if (FDMIsSettingsLink(link)) {
+                if (index != (NSUInteger)selected || rowIndex < entryStart) return NO;
+                NSUInteger wanted = rowIndex - entryStart;
+                if (wanted >= entries.count || entryIndex != wanted) return NO;
+                NSDictionary *entry = entries[wanted];
+                entryIndex++;
+                if (![link isEqual:entry[@"link"]]) return NO;
+                if (![FDMString(FDMValue(row, @"title")) isEqual:entry[@"title"]]) return NO;
+                if ([FDMValue(row, @"type") integerValue] != FDMSettingsRowType) return NO;
+                id content = FDMValue(row, @"content");
+                if (content && ![content isEqual:@""]) return NO;
+                for (NSString *key in @[@"imageName", @"imageBackgroundColor"]) {
+                    id expected = FDMValue(template, key);
+                    id actual = FDMValue(row, key);
+                    if (expected ? ![expected isEqual:actual] : actual != nil) return NO;
+                }
+                if (![seenLinks addObject:link]) return NO;
+                continue;
+            }
+            if (index == (NSUInteger)selected && rowIndex >= entryStart) return NO;
+            if (FDMShouldHideSettingsRow(row, headerTitle)) return NO;
+        }
+    }
+    return entryIndex == entries.count;
+}
+
 static void FDMEnsureSettingsRows(UIViewController *controller) {
     @try {
         id model = FDMValue(controller, @"model");
@@ -210,6 +253,7 @@ static void FDMEnsureSettingsRows(UIViewController *controller) {
             }
         }
         BOOL changed = NO;
+        if (FDMSettingsModelCurrent(sections, headers, selected, entries, template)) return;
         NSMutableArray *updated = [NSMutableArray arrayWithCapacity:sections.count];
         NSMutableDictionary *existing = [NSMutableDictionary dictionary];
         for (NSUInteger index = 0; index < sections.count; index++) {
