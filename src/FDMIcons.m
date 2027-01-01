@@ -712,12 +712,15 @@ static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeho
     if (![store ready]) {
         // Cold start warms the disk index on a background queue. An empty snapshot before that
         // load finishes is not a cache miss; defer resolution until the published snapshot is ready.
+        // Callers may hand us stack blocks; copy them now so they survive the original call frame.
+        id progressBlock = progress ? [progress copy] : nil;
+        id completedBlock = completed ? [completed copy] : nil;
         __weak FDMIconBinding *weakBinding = binding;
         [store whenReady:^{
             FDMIconBinding *current = weakBinding;
             if (!FDMIconBindingCurrent(current, serial)) return;
             current.cacheEpoch = [[FDMIconStore shared] epochForBase:current.baseKey];
-            FDMIconResolveCachedOrNetwork(view, selector, url, placeholder, options, context, progress, completed, current, serial);
+            FDMIconResolveCachedOrNetwork(view, selector, url, placeholder, options, context, progressBlock, completedBlock, current, serial);
         }];
         return;
     }
