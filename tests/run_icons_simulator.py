@@ -18,6 +18,32 @@ def run(args, capture=False):
     return result.stdout.strip() if capture else None
 
 
+def dump_fixture_diagnostics(identifier, container):
+    """Print fixture checkpoints and simulator crash evidence for a stuck run."""
+    documents = container / "Documents"
+    for name in ("regression-progress.txt", "regression-result.txt"):
+        path = documents / name
+        if path.is_file():
+            print(f"--- {name} ---")
+            print(path.read_text(encoding="utf-8", errors="replace")[-4000:])
+    try:
+        logged = subprocess.run(
+            ["xcrun", "simctl", "spawn", identifier, "log", "show", "--last", "3m",
+             "--style", "compact", "--predicate", 'process == "IconRegression"'],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        print("--- simulator log (IconRegression) ---")
+        print(logged.stdout[-6000:])
+    except Exception as error:
+        print(f"simulator log unavailable: {error}")
+    reports = []
+    for directory in (Path.home() / "Library/Logs/DiagnosticReports",
+                      Path.home() / "Library/Developer/CoreSimulator/Devices" / identifier / "data/Library/Logs/CrashReporter"):
+        if directory.is_dir():
+            reports.extend(sorted(directory.glob("IconRegression*"), key=lambda p: p.stat().st_mtime, reverse=True)[:2])
+    for report in reports[:2]:
+        print(f"--- crash report {report.name} ---")
+        print(report.read_text(encoding="utf-8", errors="replace")[-6000:])
+
 def main():
     root = Path(__file__).resolve().parents[1]
     output = root / "build" / "IconRegression.app"
@@ -78,6 +104,7 @@ def main():
                     raise RuntimeError(result)
                 return 0
             time.sleep(0.2)
+        dump_fixture_diagnostics(identifier, container)
         raise TimeoutError("UIKit icon regression result was not produced within 90 seconds")
     finally:
         # Only this CI-created fixture app and boot state are managed.

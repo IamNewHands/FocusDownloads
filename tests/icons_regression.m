@@ -7,6 +7,8 @@
 #import "../src/FDMCommon.h"
 #import "../src/FDMIcons.h"
 
+void FDMTestProgress(NSString *stage);
+
 static void FDMIconAssert(BOOL passed, NSString *message) {
     if (!passed) [NSException raise:@"FDMIconRegressionFailure" format:@"%@", message];
 }
@@ -337,6 +339,7 @@ void FDMRunIconRegressionTests(void) {
     FDMIconAssert(special.logo.image == red && !special.logo.hidden && special.logoLabel.hidden, @"synchronous native special-logo setup shows its bitmap");
     special.dark = YES; [special applyTheme]; FDMFlushIconWrites();
     FDMIconAssert(FakeLoadCount == beforeNativeSpecial && special.logo.image == red && !special.logo.hidden && special.logoLabel.hidden && !special.activityIndicator.isAnimating, @"theme transition preserves native special bitmap instead of covering it with network placeholder");
+    FDMTestProgress(@"icon-sync-done");
     // Cold start warms disk records asynchronously; a first-screen lookup must wait for that load
     // instead of treating the empty snapshot as a miss and firing a duplicate network request.
     NSString *asyncColdPage = [page stringByAppendingString:@"/async-cold"];
@@ -345,15 +348,20 @@ void FDMRunIconRegressionTests(void) {
     FakeFinish(FakeRequests.lastObject, blue, nil); FDMFlushIconWrites();
     NSInteger loadsBeforeAsyncCold = FakeLoadCount;
     FDMReloadIconStoreForTestingAsync();
+    FDMTestProgress(@"icon-cold-store-async");
     CustomTagCell *deferredCold = [CustomTagCell new];
     [deferredCold updateWithModel:FakeModel(asyncColdPage, resource, NO)];
     FDMIconAssert(FakeLoadCount == loadsBeforeAsyncCold, @"unready store never treats empty snapshot as a cold miss");
+    FDMTestProgress(@"icon-cold-deferred");
     FDMDrainIconWarmForTesting();
+    FDMTestProgress(@"icon-cold-drained");
     NSDate *coldDeadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
     while (!deferredCold.logo.image && coldDeadline.timeIntervalSinceNow > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    FDMTestProgress([NSString stringWithFormat:@"icon-cold-loop-exit loads=%ld image=%d", (long)FakeLoadCount, deferredCold.logo.image != nil]);
     FDMIconAssert(FakeLoadCount == loadsBeforeAsyncCold, [NSString stringWithFormat:@"deferred cold disk hit must not request network (loads %ld -> %ld)", (long)loadsBeforeAsyncCold, (long)FakeLoadCount]);
     FDMIconAssert(deferredCold.logo.image && !deferredCold.logo.hidden, @"deferred cold disk hit applies bitmap after background warm");
     FDMIconAssert(!deferredCold.activityIndicator.isAnimating, @"deferred cold disk hit stops spinner after background warm");
+    FDMTestProgress(@"icon-cold-hit-asserted");
 
     FDMReloadIconStoreForTestingAsync();
     NSInteger loadsBeforeAsyncMiss = FakeLoadCount;
@@ -361,11 +369,16 @@ void FDMRunIconRegressionTests(void) {
     CustomTagCell *deferredMiss = [CustomTagCell new];
     [deferredMiss updateWithModel:FakeModel(asyncMissPage, resource, NO)];
     FDMIconAssert(FakeLoadCount == loadsBeforeAsyncMiss, @"unready store defers a true miss instead of requesting immediately");
+    FDMTestProgress(@"icon-miss-deferred");
     FDMDrainIconWarmForTesting();
+    FDMTestProgress(@"icon-miss-drained");
     NSDate *missDeadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
     while (FakeLoadCount == loadsBeforeAsyncMiss && missDeadline.timeIntervalSinceNow > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    FDMTestProgress([NSString stringWithFormat:@"icon-miss-loop-exit loads=%ld", (long)FakeLoadCount]);
     FDMIconAssert(FakeLoadCount == loadsBeforeAsyncMiss + 1, [NSString stringWithFormat:@"deferred miss starts exactly one network request after warm completes (loads %ld -> %ld)", (long)loadsBeforeAsyncMiss, (long)FakeLoadCount]);
+    FDMTestProgress(@"icon-miss-asserted");
     FakeFinish(FakeRequests.lastObject, red, nil); FDMFlushIconWrites();
     FDMReloadIconStoreForTesting();
+    FDMTestProgress(@"icon-suite-done");
     NSLog(@"FDMRunIconRegressionTests: PASS (fixture SDK; not real Focus runtime)");
 }
