@@ -29,22 +29,6 @@ static NSUInteger FDMVaultEnvelopeBytes(NSDictionary *envelope) {
     id data = envelope[@"data"];
     return [data isKindOfClass:NSData.class] ? [(NSData *)data length] : 0;
 }
-static NSMutableDictionary<NSString *, NSDictionary *> *FDMVaultCache(void) {
-    static NSMutableDictionary *cache;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cache = [NSMutableDictionary dictionary];
-        // Release the in-process copies when the system asks for memory back.
-        [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationDidReceiveMemoryWarningNotification" object:nil queue:nil usingBlock:^(NSNotification *note) {
-            @synchronized (cache) {
-                [cache removeAllObjects];
-                [FDMVaultCacheOrder() removeAllObjects];
-                FDMVaultCacheBytes = 0;
-            }
-        }];
-    });
-    return cache;
-}
 // Recency order, least recently used first. NSMutableDictionary has no stable enumeration
 // order, so evicting allKeys.firstObject dropped an arbitrary entry: the one about to be
 // read again could go before one untouched for the whole session.
@@ -53,6 +37,22 @@ static NSMutableArray<NSString *> *FDMVaultCacheOrder(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ order = [NSMutableArray array]; });
     return order;
+}
+static NSMutableDictionary<NSString *, NSDictionary *> *FDMVaultCache(void) {
+    static NSMutableDictionary *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSMutableDictionary dictionary];
+        // Release the in-process copies when the system asks for memory back.
+        [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationDidReceiveMemoryWarningNotification" object:nil queue:nil usingBlock:^(NSNotification * _Nonnull __unused note) {
+            @synchronized (cache) {
+                [cache removeAllObjects];
+                [FDMVaultCacheOrder() removeAllObjects];
+                FDMVaultCacheBytes = 0;
+            }
+        }];
+    });
+    return cache;
 }
 // Every touch moves the object to the back, so the front of the order is the next victim.
 static void FDMVaultCacheTouch(NSString *objectID) {
