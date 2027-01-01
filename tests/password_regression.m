@@ -262,14 +262,14 @@ void FDMRunPasswordRegressionTests(void) {
     UITextField *secretSelectorField = [edit valueForKey:@"passwordFieldField"];
     NSCAssert(hostField && userField && secretField && formField && userSelectorField && secretSelectorField, @"all six fields exist in the editor");
     NSCAssert([hostField.accessibilityIdentifier isEqualToString:@"FDMPasswordHostnameField"] && [secretField.accessibilityIdentifier isEqualToString:@"FDMPasswordSecretField"], @"fields keep stable accessibility identifiers");
-    NSCAssert([hostField.text isEqualToString:@"example.com"] && [userField.text isEqualToString:@"alice-renamed"] && [secretField.text isEqualToString:@"newer"], @"editor prefills saved values");
+    NSCAssert([hostField.text isEqualToString:@"example.com"] && [userField.text isEqualToString:@"alice-renamed"] && [secretField.text isEqualToString:@"new-password"], @"editor prefills saved values");
     NSCAssert(secretField.secureTextEntry, @"password starts masked");
     UIButton *reveal = (UIButton *)secretField.rightView;
     NSCAssert([reveal isKindOfClass:UIButton.class] && [reveal.accessibilityIdentifier isEqualToString:@"FDMPasswordRevealButton"], @"reveal control exists");
     [reveal sendActionsForControlEvents:UIControlEventTouchUpInside];
-    NSCAssert(!secretField.secureTextEntry && [secretField.text isEqualToString:@"newer"], @"reveal keeps the saved password intact");
+    NSCAssert(!secretField.secureTextEntry && [secretField.text isEqualToString:@"new-password"], @"reveal keeps the saved password intact");
     [reveal sendActionsForControlEvents:UIControlEventTouchUpInside];
-    NSCAssert(secretField.secureTextEntry && [secretField.text isEqualToString:@"newer"], @"hide keeps the saved password intact");
+    NSCAssert(secretField.secureTextEntry && [secretField.text isEqualToString:@"new-password"], @"hide keeps the saved password intact");
     userField.text = @"alice-ui";
     secretField.text = @"ui-password";
     formField.text = @" https://example.com/submit ";
