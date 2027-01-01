@@ -24,7 +24,10 @@ static void FDMFinishSimulatorRegression(NSException *exception) {
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [UIViewController new];
     [self.window makeKeyAndVisible];
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Use a run-loop timer, not one long main-dispatch block: nested fixture waits must be able
+    // to drain queued main-queue completions (such as the icon store's deferred warm
+    // callbacks) without dispatch queue reentrancy suppression.
+    [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:NO block:^(NSTimer *timer) {
         @try {
             NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"focusdm-icons-regression-" stringByAppendingString:NSUUID.UUID.UUIDString]];
             NSError *error = nil;
@@ -41,7 +44,7 @@ static void FDMFinishSimulatorRegression(NSException *exception) {
         } @catch (NSException *exception) {
             FDMFinishSimulatorRegression(exception);
         }
-    });
+    }];
     return YES;
 }
 @end
