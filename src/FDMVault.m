@@ -20,10 +20,29 @@ static NSMutableDictionary *FDMFixtureVault(void) {
 // repeated Security round trip; expiry and schema checks still run on every read, and every
 // write replaces the entry, so a cached envelope is never newer than the Keychain item.
 static const NSUInteger FDMVaultCacheLimit = 64;
+// A resume blob can be up to 16 MiB; capping only the entry count would pin hundreds of
+// MiB in memory. The byte budget keeps the in-process copy small while the Keychain
+// remains the source of truth for anything evicted here.
+static const NSUInteger FDMVaultCacheByteLimit = 8 * 1024 * 1024;
+static NSUInteger FDMVaultCacheBytes = 0;
+static NSUInteger FDMVaultEnvelopeBytes(NSDictionary *envelope) {
+    id data = envelope[@"data"];
+    return [data isKindOfClass:NSData.class] ? [(NSData *)data length] : 0;
+}
 static NSMutableDictionary<NSString *, NSDictionary *> *FDMVaultCache(void) {
     static NSMutableDictionary *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    dispatch_once(&once, ^{
+        cache = [NSMutableDictionary dictionary];
+        // Release the in-process copies when the system asks for memory back.
+        [NSNotificationCenter.defaultCenter addObserverForName:@"UIApplicationDidReceiveMemoryWarningNotification" object:nil queue:nil usingBlock:^(NSNotification *note) {
+            @synchronized (cache) {
+                [cache removeAllObjects];
+                [FDMVaultCacheOrder() removeAllObjects];
+                FDMVaultCacheBytes = 0;
+            }
+        }];
+    });
     return cache;
 }
 // Recency order, least recently used first. NSMutableDictionary has no stable enumeration
@@ -48,24 +67,34 @@ static NSDictionary *FDMVaultCached(NSString *objectID) {
         return envelope;
     }
 }
+static void FDMVaultCacheDrop(NSString *objectID) {
+    @synchronized (FDMVaultCache()) {
+        NSDictionary *removed = FDMVaultCache()[objectID];
+        if (removed) FDMVaultCacheBytes -= FDMVaultEnvelopeBytes(removed);
+        [FDMVaultCache() removeObjectForKey:objectID];
+        [FDMVaultCacheOrder() removeObject:objectID];
+    }
+}
 static void FDMVaultCacheStore(NSString *objectID, NSDictionary *envelope) {
     if (!objectID.length || ![envelope isKindOfClass:NSDictionary.class]) return;
+    NSUInteger bytes = FDMVaultEnvelopeBytes(envelope);
+    // One blob larger than the whole budget is never pinned in memory.
+    if (bytes > FDMVaultCacheByteLimit) { FDMVaultCacheDrop(objectID); return; }
     @synchronized (FDMVaultCache()) {
         NSMutableDictionary *cache = FDMVaultCache();
         NSMutableArray *order = FDMVaultCacheOrder();
+        NSDictionary *previous = cache[objectID];
+        if (previous) FDMVaultCacheBytes -= FDMVaultEnvelopeBytes(previous);
         FDMVaultCacheTouch(objectID);
         cache[objectID] = envelope;
-        while (cache.count > FDMVaultCacheLimit && order.count) {
+        FDMVaultCacheBytes += bytes;
+        while ((cache.count > FDMVaultCacheLimit || FDMVaultCacheBytes > FDMVaultCacheByteLimit) && order.count) {
             NSString *victim = order.firstObject;
             [order removeObjectAtIndex:0];
+            NSDictionary *removed = cache[victim];
+            if (removed) FDMVaultCacheBytes -= FDMVaultEnvelopeBytes(removed);
             [cache removeObjectForKey:victim];
         }
-    }
-}
-static void FDMVaultCacheDrop(NSString *objectID) {
-    @synchronized (FDMVaultCache()) {
-        [FDMVaultCache() removeObjectForKey:objectID];
-        [FDMVaultCacheOrder() removeObject:objectID];
     }
 }
 static BOOL FDMVaultValidID(NSString *objectID) {

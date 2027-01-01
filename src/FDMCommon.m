@@ -84,9 +84,17 @@ NSString *FDMDocumentsPath(void) {
 
 NSString *FDMDirectory(NSString *relative) {
     NSString *path = [FDMDocumentsPath() stringByAppendingPathComponent:relative];
-    NSError *error = nil;
-    if (![[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:&error]) {
-        NSLog(@"FocusDM directory error: %@", error.localizedDescription);
+    static NSMutableSet<NSString *> *created;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ created = [NSMutableSet set]; });
+    @synchronized (created) {
+        if ([created containsObject:path]) return path;
+        NSError *error = nil;
+        if ([[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:&error]) {
+            [created addObject:path];
+        } else {
+            NSLog(@"FocusDM directory error: %@", error.localizedDescription);
+        }
     }
     return path;
 }
@@ -119,8 +127,13 @@ NSURL *FDMValidatedURL(NSString *text, NSError **error) {
 NSString *FDMSafeFilename(NSString *name) {
     NSString *component = [[(name ?: @"download") stringByReplacingOccurrencesOfString:@"\\" withString:@"/"] lastPathComponent];
     component = [component stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSMutableCharacterSet *bad = [NSCharacterSet.controlCharacterSet mutableCopy];
-    [bad addCharactersInString:@"/:"];
+    static NSCharacterSet *bad;
+    static dispatch_once_t badOnce;
+    dispatch_once(&badOnce, ^{
+        NSMutableCharacterSet *set = [NSCharacterSet.controlCharacterSet mutableCopy];
+        [set addCharactersInString:@"/:"];
+        bad = [set copy];
+    });
     component = [[component componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"_"];
     if (!component.length || [component isEqual:@"."] || [component isEqual:@".."]) component = @"download";
     if (component.length > 160) component = [component substringWithRange:[component rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 160)]];
@@ -166,7 +179,9 @@ double FDMProgressOfTask(id task) {
 
 NSString *FDMHumanSize(double bytes) {
     if (!isfinite(bytes) || bytes < 0) return @"未知";
-    NSArray *units = @[@"B", @"KB", @"MB", @"GB", @"TB"];
+    static NSArray<NSString *> *units;
+    static dispatch_once_t unitsOnce;
+    dispatch_once(&unitsOnce, ^{ units = @[@"B", @"KB", @"MB", @"GB", @"TB"]; });
     NSUInteger index = 0;
     while (bytes >= 1024 && index < units.count - 1) { bytes /= 1024; index++; }
     return [NSString stringWithFormat:index ? @"%.1f %@" : @"%.0f %@", bytes, units[index]];
@@ -228,10 +243,35 @@ id FDMReadJSON(NSString *path, NSError **error) {
     return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:error] : nil;
 }
 
+static id FDMImmutableValue(id value, NSUInteger depth) {
+    if (depth > 32) return nil;
+    if ([value isKindOfClass:NSString.class]) return [value copy];
+    if ([value isKindOfClass:NSNumber.class]) return value;
+    if (value == NSNull.null) return value;
+    if ([value isKindOfClass:NSArray.class]) {
+        NSMutableArray *copy = [NSMutableArray arrayWithCapacity:[value count]];
+        for (id element in value) {
+            id item = FDMImmutableValue(element, depth + 1);
+            if (!item) return nil;
+            [copy addObject:item];
+        }
+        return [copy copy];
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithCapacity:[value count]];
+        for (id key in value) {
+            if (![key isKindOfClass:NSString.class]) return nil;
+            id item = FDMImmutableValue([value objectForKey:key], depth + 1);
+            if (!item) return nil;
+            copy[[key copy]] = item;
+        }
+        return [copy copy];
+    }
+    return nil;
+}
 NSDictionary *FDMImmutableRecord(NSDictionary *record) {
-    NSError *error = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:record options:0 error:&error];
-    NSDictionary *copy = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&error] : nil;
+    if (![record isKindOfClass:NSDictionary.class]) return @{};
+    id copy = FDMImmutableValue(record, 0);
     return [copy isKindOfClass:NSDictionary.class] ? copy : @{};
 }
 

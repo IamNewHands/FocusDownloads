@@ -1,5 +1,9 @@
 #import "FDMStore.h"
 
+// Bounded history: oldest rows are dropped once this many exist. Live tasks live in
+// FDMEngine; history is only the list of past downloads.
+static const NSUInteger FDMHistoryRecordLimit = 1000;
+
 @implementation FDMStore {
     dispatch_queue_t _queue;
     NSMutableArray<NSDictionary *> *_records;
@@ -8,6 +12,9 @@
     BOOL _writable;
     NSUInteger _batchDepth;
     BOOL _notifyPending;
+    BOOL _dirty;
+    NSArray<NSDictionary *> *_batchSnapshot;
+    NSDictionary<NSString *, NSDictionary *> *_batchIndexSnapshot;
 }
 
 + (instancetype)shared {
@@ -46,6 +53,26 @@
     return self;
 }
 
+- (void)rebuildIndex {
+    [_index removeAllObjects];
+    for (NSDictionary *row in _records) {
+        NSString *key = FDMString(row[@"key"]);
+        if (key.length && !_index[key]) _index[key] = row;
+    }
+}
+
+- (void)removeRecordObject:(NSDictionary *)record {
+    NSUInteger position = [_records indexOfObjectIdenticalTo:record];
+    if (position == NSNotFound) return;
+    [_records removeObjectAtIndex:position];
+    NSString *key = FDMString(record[@"key"]);
+    if (!key.length || _index[key] != record) return;
+    NSDictionary *replacement = nil;
+    for (NSDictionary *row in _records) if ([row[@"key"] isEqual:key]) { replacement = row; break; }
+    if (replacement) _index[key] = replacement;
+    else [_index removeObjectForKey:key];
+}
+
 - (NSArray<NSDictionary *> *)records {
     __block NSArray *result;
     dispatch_sync(_queue, ^{ result = [_records copy]; });
@@ -75,22 +102,39 @@
     NSDictionary *immutable = FDMImmutableRecord(record);
     __block BOOL ok = YES;
     __block BOOL notify = NO;
-    __block NSError *failure;
+    __block NSError *failure = nil;
     dispatch_sync(_queue, ^{
         NSDictionary *old = self->_index[key];
         if (old && [old isEqual:immutable]) return;
-        NSMutableArray *next = [_records mutableCopy];
+        NSUInteger oldPosition = NSNotFound;
         if (old) {
-            NSUInteger position = [next indexOfObjectIdenticalTo:old];
-            if (position != NSNotFound) [next removeObjectAtIndex:position];
+            oldPosition = [self->_records indexOfObjectIdenticalTo:old];
+            if (oldPosition != NSNotFound) [self->_records removeObjectAtIndex:oldPosition];
         }
-        [next insertObject:immutable atIndex:0];
-        ok = [self writeRecords:next error:&failure];
-        if (!ok) return;
-        self->_records = next;
+        [self->_records insertObject:immutable atIndex:0];
         self->_index[key] = immutable;
-        if (self->_batchDepth > 0) self->_notifyPending = YES;
-        else notify = YES;
+        NSMutableArray<NSDictionary *> *evicted = [NSMutableArray array];
+        while (self->_records.count > FDMHistoryRecordLimit) {
+            NSDictionary *victim = self->_records.lastObject;
+            [evicted addObject:victim];
+            [self removeRecordObject:victim];
+        }
+        if (self->_batchDepth > 0) {
+            // Inside a batch the single write happens at endBatch.
+            self->_dirty = YES;
+            self->_notifyPending = YES;
+            return;
+        }
+        ok = [self writeRecords:self->_records error:&failure];
+        if (!ok) {
+            // Disk failed: put memory back exactly as it was, index included.
+            [self->_records removeObjectIdenticalTo:immutable];
+            if (old) [self->_records insertObject:old atIndex:MIN(oldPosition == NSNotFound ? 0 : oldPosition, self->_records.count)];
+            for (NSDictionary *victim in evicted.reverseObjectEnumerator) [self->_records addObject:victim];
+            [self rebuildIndex];
+            return;
+        }
+        notify = YES;
     });
     if (!ok && error) *error = failure;
     if (notify) FDMNotifyRecordsChanged();
@@ -101,19 +145,34 @@
     if (!key.length) return YES;
     __block BOOL ok = YES;
     __block BOOL notify = NO;
-    __block NSError *failure;
+    __block NSError *failure = nil;
     dispatch_sync(_queue, ^{
-        NSMutableArray *next = [_records mutableCopy];
-        // The block signature requires a position and a stop flag; only the row matters here.
-        NSIndexSet *matches = [next indexesOfObjectsPassingTest:^BOOL(NSDictionary *row, NSUInteger __unused index, BOOL * __unused stop) { return [row[@"key"] isEqual:key]; }];
-        if (!matches.count) return;
-        [next removeObjectsAtIndexes:matches];
-        ok = [self writeRecords:next error:&failure];
-        if (!ok) return;
-        self->_records = next;
+        // Absent keys are the common case (every task start): resolve them from the index
+        // without copying or scanning the table.
+        if (!self->_index[key]) return;
+        NSMutableArray<NSDictionary *> *removed = [NSMutableArray array];
+        for (NSInteger index = (NSInteger)self->_records.count - 1; index >= 0; index--) {
+            NSDictionary *row = self->_records[(NSUInteger)index];
+            if (![row[@"key"] isEqual:key]) continue;
+            [removed addObject:@{@"index": @(index), @"row": row}];
+            [self->_records removeObjectAtIndex:(NSUInteger)index];
+        }
         [self->_index removeObjectForKey:key];
-        if (self->_batchDepth > 0) self->_notifyPending = YES;
-        else notify = YES;
+        if (self->_batchDepth > 0) {
+            self->_dirty = YES;
+            self->_notifyPending = YES;
+            return;
+        }
+        ok = [self writeRecords:self->_records error:&failure];
+        if (!ok) {
+            for (NSDictionary *entry in removed.reverseObjectEnumerator) {
+                NSUInteger position = [entry[@"index"] unsignedIntegerValue];
+                [self->_records insertObject:entry[@"row"] atIndex:MIN(position, self->_records.count)];
+            }
+            [self rebuildIndex];
+            return;
+        }
+        notify = YES;
     });
     if (!ok && error) *error = failure;
     if (notify) FDMNotifyRecordsChanged();
@@ -121,15 +180,37 @@
 }
 
 - (void)beginBatch {
-    dispatch_sync(_queue, ^{ self->_batchDepth += 1; });
+    dispatch_sync(_queue, ^{
+        if (self->_batchDepth == 0) {
+            self->_batchSnapshot = [self->_records copy];
+            self->_batchIndexSnapshot = [self->_index copy];
+            self->_dirty = NO;
+        }
+        self->_batchDepth += 1;
+    });
 }
 
 - (void)endBatch {
     __block BOOL notify = NO;
+    __block BOOL failed = NO;
+    __block NSError *failure = nil;
     dispatch_sync(_queue, ^{
         if (self->_batchDepth > 0) self->_batchDepth -= 1;
-        if (self->_batchDepth == 0 && self->_notifyPending) { self->_notifyPending = NO; notify = YES; }
+        if (self->_batchDepth > 0) return;
+        if (self->_dirty) {
+            self->_dirty = NO;
+            // One coalesced write for the whole batch.
+            if (![self writeRecords:self->_records error:&failure]) {
+                self->_records = [self->_batchSnapshot mutableCopy];
+                self->_index = [self->_batchIndexSnapshot mutableCopy];
+                failed = YES;
+            }
+        }
+        self->_batchSnapshot = nil;
+        self->_batchIndexSnapshot = nil;
+        if (self->_notifyPending) { self->_notifyPending = NO; notify = YES; }
     });
+    if (failed) FDMLog(@"history batch write failed; memory rolled back: %@", failure.localizedDescription);
     if (notify) FDMNotifyRecordsChanged();
 }
 @end

@@ -14,6 +14,10 @@ static IMP FDMBOriginalSet, FDMBOriginalRemove, FDMBOriginalContents, FDMBOrigin
 static IMP FDMBOriginalDataFile, FDMBOriginalDataFileOptions, FDMBOriginalDataWrite, FDMBOriginalRemoveFile;
 
 static BOOL FDMBIsInternal(void) { return [NSThread.currentThread.threadDictionary[FDMBInternalKey] unsignedIntegerValue] != 0; }
+// Every hooked system call checks this lock-free flag first: outside a backup/restore the
+// hooks are one atomic load and never take the recursive lock or read the thread dictionary.
+static inline BOOL FDMBIsActive(void) { return __atomic_load_n(&FDMBActive, __ATOMIC_ACQUIRE); }
+static inline void FDMBSetActive(BOOL active) { __atomic_store_n(&FDMBActive, active, __ATOMIC_RELEASE); }
 BOOL FDMBackupInternalAccess(BOOL (^block)(void)) {
     NSMutableDictionary *thread = NSThread.currentThread.threadDictionary;
     NSUInteger prior = [thread[FDMBInternalKey] unsignedIntegerValue]; thread[FDMBInternalKey] = @(prior + 1);
@@ -36,15 +40,15 @@ static id FDMBDefaultsInit(id self, SEL selector, NSString *suite) {
 }
 static id FDMBDefaultsRead(id self, SEL selector, NSString *key) {
     IMP original = selector == @selector(arrayForKey:) ? FDMBOriginalArray : (selector == @selector(dataForKey:) ? FDMBOriginalData : FDMBOriginalObject);
-    if (FDMBIsInternal()) return ((id (*)(id, SEL, id))original)(self, selector, key);
-    [FDMBReadLock lock]; NSDictionary *rule = FDMBActive ? FDMBDefaultRule(self, key) : nil;
+    if (!FDMBIsActive() || FDMBIsInternal()) return ((id (*)(id, SEL, id))original)(self, selector, key);
+    [FDMBReadLock lock]; NSDictionary *rule = FDMBIsActive() ? FDMBDefaultRule(self, key) : nil;
     id value = rule[@"before"]; [FDMBReadLock unlock];
     if (rule) return value == NSNull.null ? nil : value;
     return ((id (*)(id, SEL, id))original)(self, selector, key);
 }
 static void FDMBDefaultsSet(id self, SEL selector, id value, NSString *key) {
-    if (FDMBIsInternal()) { ((void (*)(id, SEL, id, id))FDMBOriginalSet)(self, selector, value, key); return; }
-    [FDMBReadLock lock]; BOOL protect = FDMBActive && FDMBDefaultRule(self, key) != nil;
+    if (!FDMBIsActive() || FDMBIsInternal()) { ((void (*)(id, SEL, id, id))FDMBOriginalSet)(self, selector, value, key); return; }
+    [FDMBReadLock lock]; BOOL protect = FDMBIsActive() && FDMBDefaultRule(self, key) != nil;
     if (protect) {
         id copied = value;
         if (value) { NSData *bytes = [NSPropertyListSerialization dataWithPropertyList:value format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
@@ -55,18 +59,20 @@ static void FDMBDefaultsSet(id self, SEL selector, id value, NSString *key) {
     if (!protect) ((void (*)(id, SEL, id, id))FDMBOriginalSet)(self, selector, value, key);
 }
 static void FDMBDefaultsRemove(id self, SEL selector, NSString *key) {
-    if (FDMBIsInternal()) { ((void (*)(id, SEL, id))FDMBOriginalRemove)(self, selector, key); return; }
-    [FDMBReadLock lock]; BOOL protect = FDMBActive && FDMBDefaultRule(self, key) != nil;
+    if (!FDMBIsActive() || FDMBIsInternal()) { ((void (*)(id, SEL, id))FDMBOriginalRemove)(self, selector, key); return; }
+    [FDMBReadLock lock]; BOOL protect = FDMBIsActive() && FDMBDefaultRule(self, key) != nil;
     if (protect) { [FDMBDeferred addObject:@{@"store": self, @"key": key, @"value": NSNull.null}]; FDMBConflict = YES; }
     [FDMBReadLock unlock];
     if (!protect) ((void (*)(id, SEL, id))FDMBOriginalRemove)(self, selector, key);
 }
 static BOOL FDMBProtectedFile(NSString *path) {
-    if (!FDMBActive || !FDMBScriptDirectory || ![path isKindOfClass:NSString.class]) return NO;
+    if (!FDMBIsActive() || !FDMBScriptDirectory || ![path isKindOfClass:NSString.class]) return NO;
     NSString *standard = path.stringByStandardizingPath;
     return [standard.stringByDeletingLastPathComponent isEqual:FDMBScriptDirectory] && [standard.pathExtension isEqual:@"js"];
 }
 static NSData *FDMBReadFile(NSString *path, BOOL *protected) {
+    *protected = NO;
+    if (!FDMBIsActive()) return nil;
     [FDMBReadLock lock]; *protected = FDMBProtectedFile(path); NSData *bytes = *protected ? FDMBFiles[path.lastPathComponent] : nil;
     [FDMBReadLock unlock]; return bytes;
 }
@@ -88,7 +94,7 @@ static id FDMBDataFileOptions(id self, SEL selector, NSString *path, NSUInteger 
     return ((id (*)(id, SEL, id, NSUInteger, NSError **))FDMBOriginalDataFileOptions)(self, selector, path, options, error);
 }
 static BOOL FDMBRefuseFileWrite(NSString *path, NSError **error) {
-    if (FDMBIsInternal()) return NO;
+    if (!FDMBIsActive() || FDMBIsInternal()) return NO;
     [FDMBReadLock lock]; BOOL protect = FDMBProtectedFile(path); if (protect) FDMBConflict = YES; [FDMBReadLock unlock];
     if (protect && error) *error = FDMError(@"脚本配置正在恢复，当前修改未写入；请待恢复结束后重试"); return protect;
 }
@@ -125,12 +131,12 @@ static void FDMBInstall(void) {
 __attribute__((constructor)) static void FDMBInit(void) { @autoreleasepool { FDMBInstall(); } }
 void FDMBackupBeginReadBarrier(void) {
     FDMBInstall(); [FDMBReadLock lock];
-    if (!FDMBActive) { FDMBActive = YES; FDMBConflict = NO; [FDMBDefaults removeAllObjects]; [FDMBDeferred removeAllObjects]; FDMBFiles = nil; FDMBScriptDirectory = nil; }
+    if (!FDMBIsActive()) { FDMBSetActive(YES); FDMBConflict = NO; [FDMBDefaults removeAllObjects]; [FDMBDeferred removeAllObjects]; FDMBFiles = nil; FDMBScriptDirectory = nil; }
     [FDMBReadLock unlock];
 }
 void FDMBackupProtectDefaults(NSUserDefaults *store, NSString *scope, NSString *key) {
     [FDMBReadLock lock];
-    if (FDMBActive && !FDMBDefaultRule(store, key)) {
+    if (FDMBIsActive() && !FDMBDefaultRule(store, key)) {
         __block id before = nil; FDMBackupInternalAccess(^BOOL { before = [store objectForKey:key]; return YES; });
         objc_setAssociatedObject(store, &FDMBDefaultsScopeKey, scope, OBJC_ASSOCIATION_COPY_NONATOMIC);
         [FDMBDefaults addObject:@{@"store": store, @"scope": scope, @"key": key, @"before": before ?: NSNull.null}];
@@ -138,7 +144,7 @@ void FDMBackupProtectDefaults(NSUserDefaults *store, NSString *scope, NSString *
     [FDMBReadLock unlock];
 }
 void FDMBackupProtectScriptFiles(NSString *directory, NSDictionary<NSString *, NSData *> *files) {
-    [FDMBReadLock lock]; if (FDMBActive && !FDMBScriptDirectory) { FDMBScriptDirectory = directory.stringByStandardizingPath; FDMBFiles = [files copy]; } [FDMBReadLock unlock];
+    [FDMBReadLock lock]; if (FDMBIsActive() && !FDMBScriptDirectory) { FDMBScriptDirectory = directory.stringByStandardizingPath; FDMBFiles = [files copy]; } [FDMBReadLock unlock];
 }
 BOOL FDMBackupReadBarrierCommit(BOOL (^writeMarker)(void)) {
     [FDMBReadLock lock]; BOOL ok = NO;
@@ -146,7 +152,7 @@ BOOL FDMBackupReadBarrierCommit(BOOL (^writeMarker)(void)) {
         if (!FDMBConflict) ok = FDMBackupInternalAccess(writeMarker);
         // A writer arriving after this point is a new edit on the committed configuration,
         // not a late concurrent edit of the configuration whose marker was just written.
-        if (ok) { FDMBActive = NO; [FDMBDefaults removeAllObjects]; FDMBFiles = nil; FDMBScriptDirectory = nil; }
+        if (ok) { FDMBSetActive(NO); [FDMBDefaults removeAllObjects]; FDMBFiles = nil; FDMBScriptDirectory = nil; }
     } @finally { [FDMBReadLock unlock]; }
     return ok;
 }
@@ -164,6 +170,6 @@ void FDMBackupFinishReadBarrier(BOOL publish) {
             }
             return YES;
         });
-        FDMBActive = NO; [FDMBDefaults removeAllObjects]; [FDMBDeferred removeAllObjects]; FDMBFiles = nil; FDMBScriptDirectory = nil;
+        FDMBSetActive(NO); [FDMBDefaults removeAllObjects]; [FDMBDeferred removeAllObjects]; FDMBFiles = nil; FDMBScriptDirectory = nil;
     } @finally { [FDMBReadLock unlock]; }
 }

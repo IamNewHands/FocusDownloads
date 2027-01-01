@@ -153,9 +153,7 @@ static BOOL FDMScriptMetadataEqual(NSDictionary *local, NSDictionary *incoming) 
     return rows ?: @[];
 }
 
-- (NSData *)exportSnapshotWithRevision:(NSString **)revision error:(NSError **)error {
-    NSArray *rows = [self readRowsWithError:error];
-    if (!rows) return nil;
+- (NSArray<NSDictionary *> *)snapshotScriptsFromRows:(NSArray<NSDictionary *> *)rows error:(NSError **)error {
     NSMutableArray *scripts = [NSMutableArray array];
     for (NSDictionary *row in rows) {
         NSString *identifier = FDMJSONStringValue(row[@"uuid"]);
@@ -178,7 +176,19 @@ static BOOL FDMScriptMetadataEqual(NSDictionary *local, NSDictionary *incoming) 
         [scripts addObject:script];
         if (scripts.count >= FDMBackupMaxScripts) break;
     }
-    NSData *payload = FDMJSONCanonicalData(@{@"schemaVersion": @1, @"scripts": scripts}, error);
+    return scripts;
+}
+
+- (NSData *)snapshotDataFromRows:(NSArray<NSDictionary *> *)rows error:(NSError **)error {
+    NSArray *scripts = [self snapshotScriptsFromRows:rows error:error];
+    if (!scripts) return nil;
+    return FDMJSONCanonicalData(@{@"schemaVersion": @1, @"scripts": scripts}, error);
+}
+
+- (NSData *)exportSnapshotWithRevision:(NSString **)revision error:(NSError **)error {
+    NSArray *rows = [self readRowsWithError:error];
+    if (!rows) return nil;
+    NSData *payload = [self snapshotDataFromRows:rows error:error];
     if (payload && revision) *revision = FDMBackupSHA256(payload);
     return payload;
 }
@@ -293,7 +303,9 @@ static BOOL FDMScriptMetadataEqual(NSDictionary *local, NSDictionary *incoming) 
 - (id)stageMergeValidated:(id)validated replace:(BOOL)replace error:(NSError **)error {
     NSArray *live = [self readRowsWithError:error];
     if (!live) return nil;
-    NSData *before = [self exportSnapshotWithRevision:NULL error:error];
+    NSArray *beforeScripts = [self snapshotScriptsFromRows:live error:error];
+    if (!beforeScripts) return nil;
+    NSData *before = FDMJSONCanonicalData(@{@"schemaVersion": @1, @"scripts": beforeScripts}, error);
     if (!before) return nil;
     NSMutableDictionary *liveByID = [NSMutableDictionary dictionary];
     for (NSDictionary *row in live) {
@@ -332,8 +344,7 @@ static BOOL FDMScriptMetadataEqual(NSDictionary *local, NSDictionary *incoming) 
     staged.idsToRegenerate = toRegenerate;
 
     NSMutableDictionary *afterByID = [NSMutableDictionary dictionary];
-    id beforeRoot = FDMJSONParseData(before, NULL);
-    for (NSDictionary *script in FDMJSONArrayValue(FDMJSONObjectValue(beforeRoot)[@"scripts"])) afterByID[script[@"id"]] = script;
+    for (NSDictionary *script in beforeScripts) afterByID[script[@"id"]] = script;
     for (NSString *identifier in toDelete) [afterByID removeObjectForKey:identifier];
     for (NSDictionary *script in toWrite) afterByID[script[@"id"]] = script;
     // Sorted by uuid so the read-back bytes match a fresh export (which uses ORDER BY uuid).
@@ -351,6 +362,7 @@ static BOOL FDMScriptMetadataEqual(NSDictionary *local, NSDictionary *incoming) 
     if (!validated) return nil;
     NSArray *live = [self readRowsWithError:error];
     if (!live) return nil;
+    NSData *before = [self snapshotDataFromRows:live error:NULL];
     NSMutableSet *kept = [NSMutableSet set];
     for (NSDictionary *script in validated) [kept addObject:script[@"id"]];
     NSMutableArray *toDelete = [NSMutableArray array];
@@ -359,7 +371,7 @@ static BOOL FDMScriptMetadataEqual(NSDictionary *local, NSDictionary *incoming) 
         if (identifier.length && ![kept containsObject:identifier]) [toDelete addObject:identifier];
     }
     FDMBackupScriptStagedSet *set = [[FDMBackupScriptStagedSet alloc] init];
-    set.beforeSnapshot = [self exportSnapshotWithRevision:NULL error:NULL] ?: [NSData data];
+    set.beforeSnapshot = before ?: [NSData data];
     set.afterSnapshot = snapshot;
     set.rowsToWrite = validated;
     set.idsToDelete = toDelete;

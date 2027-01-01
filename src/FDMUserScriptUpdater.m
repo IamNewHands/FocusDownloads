@@ -305,7 +305,8 @@ static void (*orig_UserScriptController_reloadData)(id, SEL);
     FDMLog(@"userscript updater: executing updateUserScripts on UserScriptUpdateManager");
     @try {
         ((void (*)(id, SEL))objc_msgSend)(updateMgr, updateScriptsSel);
-        [self recordUpdateSuccessNow];
+        // Dispatching the request is only an attempt; the host reports real completion through
+        // _updateAllUserscripts, which is where the success timestamp is recorded.
         _fdmUserScriptUpdating = NO;
         if (completion) completion(YES);
     } @catch (NSException *e) {

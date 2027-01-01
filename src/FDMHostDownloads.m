@@ -195,14 +195,18 @@ NSDictionary *FDMHostProjectTask(id task, NSString *key, BOOL pauseIntent, NSDic
 - (void)saveRow:(NSDictionary *)row {
     NSString *key = row[@"key"];
     if ([_suppressed containsObject:key]) return;
-    NSDictionary *candidate = [self persistentRow:row];
+    NSMutableDictionary *candidate = [row mutableCopy];
+    [candidate removeObjectForKey:@"speed"];
+    [candidate removeObjectForKey:@"pausing"];
+    [candidate removeObjectForKey:@"actionError"];
     NSDictionary *old = [FDMStore.shared recordForKey:key];
     if ([old isEqual:candidate]) return;
     BOOL transition = !old || !FDMHostValuesEqual(old[@"state"], candidate[@"state"]) || !FDMHostValuesEqual(old[@"hostStatus"], candidate[@"hostStatus"]) || !FDMHostValuesEqual(old[@"error"], candidate[@"error"]) || !FDMHostValuesEqual(old[@"completionEvidence"], candidate[@"completionEvidence"]);
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    // Throttled progress refreshes must not allocate an immutable record for a row they discard.
     if (!transition && now - [_lastWrites[key] doubleValue] < 3) return;
     NSError *error = nil;
-    if ([FDMStore.shared upsertRecord:candidate error:&error]) _lastWrites[key] = @(now);
+    if ([FDMStore.shared upsertRecord:FDMImmutableRecord(candidate) error:&error]) _lastWrites[key] = @(now);
     else {
         NSMutableDictionary *failed = [row mutableCopy];
         failed[@"actionError"] = error.localizedDescription ?: @"历史记录保存失败";

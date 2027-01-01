@@ -25,6 +25,8 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
     NSMutableDictionary<NSString *, NSData *> *_memoryResume;
     NSMutableDictionary<NSString *, NSMutableDictionary *> *_webKitBindings;
     NSMutableDictionary<NSString *, NSString *> *_intentKeys;
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *_taskItems;
+    NSMutableDictionary<NSString *, NSNumber *> *_resumeCache;
     NSString *_path;
     BOOL _restoring;
     BOOL _writable;
@@ -64,6 +66,8 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
     _memoryResume = [NSMutableDictionary dictionary];
     _webKitBindings = [NSMutableDictionary dictionary];
     _intentKeys = [NSMutableDictionary dictionary];
+    _taskItems = [NSMutableDictionary dictionary];
+    _resumeCache = [NSMutableDictionary dictionary];
     _concurrencyLimit = 3;
     _path = [FDMDirectory(@"FocusDM") stringByAppendingPathComponent:@"tasks.json"];
     _writable = YES;
@@ -196,8 +200,34 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
     return [NSString stringWithFormat:@"fdm2:%@:%@", item[@"key"], item[@"generation"] ?: @0];
 }
 
+- (void)invalidateResumeCache { [_resumeCache removeAllObjects]; }
+
+- (void)unbindTaskItemsForRow:(NSDictionary *)row {
+    for (NSString *token in [_taskItems.allKeys copy]) if (_taskItems[token] == row) [_taskItems removeObjectForKey:token];
+}
+
+- (BOOL)canResumeRow:(NSDictionary *)row {
+    if (!row || [_deleted containsObject:row[@"key"]] || [row[@"state"] integerValue] == FDMStateCompleted || [row[@"resumeRejected"] boolValue]) return NO;
+    // Only vault-backed rows are cached: the object id names one immutable attempt and
+    // saveResume/removeKey invalidate it. Legacy disk files and WebKit bindings stay live reads.
+    NSString *vaultID = FDMString(row[@"resumeVaultID"]);
+    if (!vaultID.length || [row[@"transport"] integerValue] == FDMTransportWebKitDownload) return [self resumeData:row].length > 0;
+    NSString *cacheKey = [NSString stringWithFormat:@"%@|%@", vaultID, row[@"generation"] ?: @0];
+    NSNumber *cached = _resumeCache[cacheKey];
+    if (cached) return cached.boolValue;
+    BOOL available = [self resumeData:row].length > 0;
+    if (_resumeCache.count > 4096) [_resumeCache removeAllObjects];
+    _resumeCache[cacheKey] = @(available);
+    return available;
+}
+
 - (NSMutableDictionary *)itemForTask:(NSURLSessionTask *)task {
     NSString *token = task.taskDescription;
+    NSMutableDictionary *indexed = token.length ? _taskItems[token] : nil;
+    if (indexed && [[self tokenForItem:indexed] isEqual:token] && ![_deleted containsObject:indexed[@"key"]]) {
+        NSNumber *identifier = indexed[@"taskIdentifier"];
+        if (!identifier || identifier.unsignedIntegerValue == task.taskIdentifier) return indexed;
+    }
     for (NSMutableDictionary *row in _items) {
         NSString *key = row[@"key"];
         if ([_deleted containsObject:key]) continue;
@@ -251,6 +281,7 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
 - (BOOL)saveResume:(NSData *)data item:(NSMutableDictionary *)item {
     if (![self isValidResume:data] || [_deleted containsObject:item[@"key"]] || [item[@"state"] integerValue] == FDMStateCompleted ||
         [item[@"transport"] integerValue] == FDMTransportWebKitDownload) return NO;
+    [self invalidateResumeCache];
     NSString *objectID = [self resumeObjectID:item];
     if ([item[@"privateContext"] boolValue]) _memoryResume[objectID] = [data copy];
     else {
@@ -349,7 +380,7 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
     __block BOOL available = NO;
     [self sync:^{
         NSDictionary *row = [self item:key] ?: [FDMStore.shared recordForKey:key];
-        available = row && [row[@"state"] integerValue] != FDMStateCompleted && ![self->_deleted containsObject:key] && [self resumeData:row].length > 0;
+        available = row && ![self->_deleted containsObject:key] && [self canResumeRow:row];
     }];
     return available;
 }
@@ -360,7 +391,7 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
         for (NSDictionary *row in self->_items) {
             if ([self->_deleted containsObject:row[@"key"]]) continue;
             NSMutableDictionary *copy = [row mutableCopy];
-            copy[@"canResume"] = @([self resumeData:row].length > 0);
+            copy[@"canResume"] = @([self canResumeRow:row]);
             copy[@"restoring"] = @(self->_restoring);
             // Rows written by v19 have no scheduler fields; project them from the legacy state
             // instead of leaving the UI to invent a queue position.
@@ -496,6 +527,7 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
     NSURLSessionDownloadTask *task = data ? [session downloadTaskWithResumeData:data] : [session downloadTaskWithRequest:request];
     row[@"generation"] = @([row[@"generation"] unsignedIntegerValue] + 1);
     task.taskDescription = [self tokenForItem:row];
+    if (task.taskDescription.length) _taskItems[task.taskDescription] = row;
     row[@"taskIdentifier"] = @(task.taskIdentifier);
     row[@"state"] = @(FDMStateDownloading);
     row[@"schedulerStatus"] = @(FDMSchedulerRunning);
@@ -936,7 +968,6 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
     [_pauses removeObjectForKey:token];
     BOOL requested = [row[@"resumeRequested"] boolValue];
     [row removeObjectForKey:@"resumeRequested"];
-    [self persist:nil];
     if ([row[@"state"] integerValue] != FDMStateCompleted) row[@"schedulerStatus"] = @(FDMSchedulerUserPaused);
     if (requested && [row[@"state"] integerValue] != FDMStateCompleted) {
         if ([self resumeData:row].length) {
@@ -1048,7 +1079,8 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
                 FDMVaultRemove(FDMString(vaulted[@"resumeVaultID"]));
                 FDMVaultRemove(FDMString(vaulted[@"requestVaultID"]));
                 for (NSString *token in [self->_pauses.allKeys copy]) if ([self->_pauses[token][@"key"] isEqual:canonical]) [self->_pauses removeObjectForKey:token];
-                if (row) [self->_items removeObject:row];
+                if (row) { [self unbindTaskItemsForRow:row]; [self->_items removeObject:row]; }
+                [self invalidateResumeCache];
                 NSError *persistError = nil;
                 [self persist:&persistError];
                 if (historyError || persistError) error = FDMError(@"记录删除已提交，存储清理待重试；本地文件未被额外删除");
@@ -1087,6 +1119,7 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
     if ([self commitTerminalRecord:row]) {
         [self dropLegacyAliasForRow:row];
         if ([row[@"state"] integerValue] == FDMStateCompleted) [_requests removeObjectForKey:row[@"key"]];
+        [self unbindTaskItemsForRow:row];
         [_items removeObject:row];
     }
 }
@@ -1106,7 +1139,8 @@ static const void *FDMEngineQueueKey = &FDMEngineQueueKey;
             row[@"speed"] = @(MAX(0, received - [last[0] longLongValue]) / (now - [last[1] doubleValue]));
             self->_samples[key] = @[@(received), @(now)];
         }
-        if (now - self->_lastSave > 1.5) { [self persist:nil]; FDMNotifyRecordsChanged(); }
+        // Progress checkpoints are coalesced; state transitions persist immediately.
+        if (now - self->_lastSave > 5.0) { [self persist:nil]; FDMNotifyRecordsChanged(); }
     }];
 }
 

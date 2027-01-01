@@ -141,7 +141,7 @@ static void fdm_TranslateHelper_fallbackEdge(id helper, NSString *reqId, NSURLRe
     NSData *bodyData = [NSJSONSerialization dataWithJSONObject:textsToTranslate options:0 error:nil];
     edgeReq.HTTPBody = bodyData;
     
-    [NSURLSession.sharedSession dataTaskWithRequest:edgeReq completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:edgeReq completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger statusCode = [(NSHTTPURLResponse *)response statusCode];
         if (!error && statusCode == 200 && data.length > 0) {
             id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -169,6 +169,7 @@ static void fdm_TranslateHelper_fallbackEdge(id helper, NSString *reqId, NSURLRe
         }
         fdm_TranslateHelper_sendResponse(helper, reqId, NO, @"");
     }];
+    [task resume];
 }
 
 static void fdm_TranslateHelper_handleHttpRequest(id self, SEL _cmd, NSDictionary *dict) {

@@ -102,6 +102,7 @@ static NSDictionary *FDMIconBlockedDiagnostic(NSDictionary *record) {
 + (instancetype)shared;
 - (NSDictionary *)recordForKey:(NSString *)key source:(NSString **)source;
 - (UIImage *)imageForRecord:(NSDictionary *)record;
+- (void)loadImageForRecord:(NSDictionary *)record completion:(void (^)(UIImage *image))completion;
 - (void)storeKind:(NSString *)kind binding:(FDMIconBinding *)binding image:(UIImage *)image;
 - (void)markApplied:(NSString *)key source:(NSString *)source success:(BOOL)success;
 - (NSUInteger)epochForBase:(NSString *)base;
@@ -123,6 +124,12 @@ static FDMIconStore *FDMSharedIconStore;
     dispatch_queue_t _io;
     unsigned long long _diskBytes;
     void *_queueIdentity;
+    NSLock *_snapshotLock;
+    NSDictionary *_snapshotRecords;
+    NSDictionary *_snapshotEpochs;
+    NSSet *_snapshotCommitted;
+    NSSet *_snapshotInvalidated;
+    NSSet *_snapshotBlocked;
 }
 
 + (instancetype)shared {
@@ -132,48 +139,75 @@ static FDMIconStore *FDMSharedIconStore;
     }
 }
 
+- (void)publishSnapshot {
+    NSDictionary *records = [_records copy];
+    NSDictionary *epochs = [_epochs copy];
+    NSSet *committed = [_committed copy];
+    NSSet *invalidated = [_invalidated copy];
+    NSSet *blocked = [_blockedBases copy];
+    [_snapshotLock lock];
+    _snapshotRecords = records;
+    _snapshotEpochs = epochs;
+    _snapshotCommitted = committed;
+    _snapshotInvalidated = invalidated;
+    _snapshotBlocked = blocked;
+    [_snapshotLock unlock];
+}
+
+- (void)loadFromDisk {
+    // One directory pass. Epoch journals are read before the image records that
+    // reference them, so a second full listing and its extra stat/read round is
+    // not needed.
+    NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:self->_directory error:nil];
+    NSMutableArray *recordNames = [NSMutableArray array];
+    for (NSString *name in names) {
+        NSString *extension = name.pathExtension;
+        NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:[self->_directory stringByAppendingPathComponent:name] error:nil];
+        if (![attributes[NSFileType] isEqual:NSFileTypeRegular]) continue;
+        // Every regular file counts toward the cache size budget, including images.
+        self->_diskBytes += [attributes[NSFileSize] unsignedLongLongValue];
+        if ([extension isEqual:@"epoch"]) {
+            NSString *base = name.stringByDeletingPathExtension;
+            if (!FDMIconValidKey(base)) continue;
+            NSDictionary *journal = FDMReadJSON([self pathForKey:base extension:@"epoch"], nil);
+            if ([journal isKindOfClass:NSDictionary.class] && [journal[@"schema"] isEqual:@(FDMIconSchema)] && [journal[@"baseKey"] isEqual:base] && [journal[@"epoch"] isKindOfClass:NSNumber.class] && [journal[@"epoch"] unsignedIntegerValue] > 0 && [journal[@"epoch"] unsignedIntegerValue] < NSUIntegerMax) self->_epochs[base] = journal[@"epoch"];
+            else { [self->_blockedBases addObject:base]; FDMLog(@"icon: epoch metadata corrupt; old cache blocked base=%@", base); }
+        } else if ([extension isEqual:@"json"]) {
+            [recordNames addObject:name];
+        }
+    }
+    for (NSString *name in recordNames) {
+        NSString *key = name.stringByDeletingPathExtension;
+        if (!FDMIconValidKey(key)) continue;
+        NSDictionary *record = FDMReadJSON([self pathForKey:key extension:@"json"], nil);
+        if (![self validRecord:record key:key]) continue;
+        if ([self->_blockedBases containsObject:record[@"baseKey"]]) { self->_diagnostics[key] = FDMIconBlockedDiagnostic(record); continue; }
+        if ([record[@"epoch"] unsignedIntegerValue] == [self->_epochs[record[@"baseKey"]] unsignedIntegerValue]) {
+            self->_records[key] = record; [self->_committed addObject:key];
+        }
+    }
+    [self publishSnapshot];
+}
+
 - (instancetype)init {
     if ((self = [super init])) {
         _images = [NSCache new]; _images.totalCostLimit = FDMIconMaxMemoryCost;
         _records = [NSMutableDictionary new]; _diagnostics = [NSMutableDictionary new];
         _epochs = [NSMutableDictionary new]; _committed = [NSMutableSet new]; _invalidated = [NSMutableSet new]; _blockedBases = [NSMutableSet new];
+        _snapshotLock = [NSLock new];
+        _snapshotRecords = @{}; _snapshotEpochs = @{};
+        _snapshotCommitted = [NSSet set]; _snapshotInvalidated = [NSSet set]; _snapshotBlocked = [NSSet set];
         _directory = FDMDirectory(@"FocusDM/icons-v19");
         _io = dispatch_queue_create("FocusDM.icons.storage", DISPATCH_QUEUE_SERIAL);
         _queueIdentity = &_queueIdentity;
         dispatch_queue_set_specific(_io, _queueIdentity, _queueIdentity, NULL);
-        dispatch_sync(_io, ^{
-            // One directory pass. Epoch journals are read before the image records that
-            // reference them, so a second full listing and its extra stat/read round is
-            // not needed.
-            NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:self->_directory error:nil];
-            NSMutableArray *recordNames = [NSMutableArray array];
-            for (NSString *name in names) {
-                NSString *extension = name.pathExtension;
-                NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:[self->_directory stringByAppendingPathComponent:name] error:nil];
-                if (![attributes[NSFileType] isEqual:NSFileTypeRegular]) continue;
-                // Every regular file counts toward the cache size budget, including images.
-                self->_diskBytes += [attributes[NSFileSize] unsignedLongLongValue];
-                if ([extension isEqual:@"epoch"]) {
-                    NSString *base = name.stringByDeletingPathExtension;
-                    if (!FDMIconValidKey(base)) continue;
-                    NSDictionary *journal = FDMReadJSON([self pathForKey:base extension:@"epoch"], nil);
-                    if ([journal isKindOfClass:NSDictionary.class] && [journal[@"schema"] isEqual:@(FDMIconSchema)] && [journal[@"baseKey"] isEqual:base] && [journal[@"epoch"] isKindOfClass:NSNumber.class] && [journal[@"epoch"] unsignedIntegerValue] > 0 && [journal[@"epoch"] unsignedIntegerValue] < NSUIntegerMax) self->_epochs[base] = journal[@"epoch"];
-                    else { [self->_blockedBases addObject:base]; FDMLog(@"icon: epoch metadata corrupt; old cache blocked base=%@", base); }
-                } else if ([extension isEqual:@"json"]) {
-                    [recordNames addObject:name];
-                }
-            }
-            for (NSString *name in recordNames) {
-                NSString *key = name.stringByDeletingPathExtension;
-                if (!FDMIconValidKey(key)) continue;
-                NSDictionary *record = FDMReadJSON([self pathForKey:key extension:@"json"], nil);
-                if (![self validRecord:record key:key]) continue;
-                if ([self->_blockedBases containsObject:record[@"baseKey"]]) { self->_diagnostics[key] = FDMIconBlockedDiagnostic(record); continue; }
-                if ([record[@"epoch"] unsignedIntegerValue] == [self->_epochs[record[@"baseKey"]] unsignedIntegerValue]) {
-                    self->_records[key] = record; [self->_committed addObject:key];
-                }
-            }
-        });
+#ifdef FDM_TESTING
+        dispatch_sync(_io, ^{ [self loadFromDisk]; });
+#else
+        // Warm the cache off the main thread; bindings read the published snapshot without waiting.
+        __weak FDMIconStore *weakSelf = self;
+        dispatch_async(_io, ^{ [weakSelf loadFromDisk]; });
+#endif
     }
     return self;
 }
@@ -197,29 +231,30 @@ static FDMIconStore *FDMSharedIconStore;
 }
 
 - (NSUInteger)epochForBase:(NSString *)base {
-    __block NSUInteger epoch;
-    dispatch_sync(_io, ^{ epoch = [self->_blockedBases containsObject:base] ? NSUIntegerMax : [self->_epochs[base] unsignedIntegerValue]; });
+    [_snapshotLock lock];
+    NSUInteger epoch = [_snapshotBlocked containsObject:base] ? NSUIntegerMax : [_snapshotEpochs[base] unsignedIntegerValue];
+    [_snapshotLock unlock];
     return epoch;
 }
 
 - (NSDictionary *)recordForKey:(NSString *)key source:(NSString **)source {
     if (!FDMIconValidKey(key)) return nil;
-    __block NSDictionary *record;
-    __block BOOL committed;
-    dispatch_sync(_io, ^{
-        if ([self->_invalidated containsObject:key]) return;
-        record = self->_records[key];
-        if (record && [self->_blockedBases containsObject:record[@"baseKey"]]) { record = nil; return; }
-        committed = [self->_committed containsObject:key];
-    });
+    NSDictionary *record = nil;
+    BOOL committed = NO;
+    [_snapshotLock lock];
+    if (![_snapshotInvalidated containsObject:key]) {
+        record = _snapshotRecords[key];
+        if (record && [_snapshotBlocked containsObject:record[@"baseKey"]]) record = nil;
+        committed = record && [_snapshotCommitted containsObject:key];
+    }
+    [_snapshotLock unlock];
     if (source) *source = !record ? @"miss" : ([_images objectForKey:key] || !committed ? @"memory" : @"disk");
     return record;
 }
 
-- (UIImage *)imageForRecord:(NSDictionary *)record {
+- (UIImage *)decodeImageForRecord:(NSDictionary *)record {
     NSString *key = record[@"key"];
-    UIImage *image = [_images objectForKey:key];
-    if (image) return image;
+    if (!FDMIconValidKey(key)) return nil;
     NSString *digest = record[@"imageDigest"];
     if (!FDMIconValidKey(digest)) return nil;
     NSData *data = [NSData dataWithContentsOfFile:[self pathForKey:digest extension:@"image"] options:0 error:nil];
@@ -233,10 +268,34 @@ static FDMIconStore *FDMSharedIconStore;
     CGImageRef decoded = CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES});
     CFRelease(source);
     if (!decoded) return nil;
-    image = [UIImage imageWithCGImage:decoded scale:[record[@"scale"] doubleValue] orientation:[record[@"orientation"] integerValue]];
+    UIImage *image = [UIImage imageWithCGImage:decoded scale:[record[@"scale"] doubleValue] orientation:[record[@"orientation"] integerValue]];
     CGImageRelease(decoded);
     if (image) [_images setObject:image forKey:key cost:(NSUInteger)(width * height * 4)];
     return image;
+}
+
+- (UIImage *)imageForRecord:(NSDictionary *)record {
+    UIImage *image = [_images objectForKey:record[@"key"]];
+    if (image) return image;
+#ifdef FDM_TESTING
+    return [self decodeImageForRecord:record];
+#else
+    return nil;
+#endif
+}
+
+- (void)loadImageForRecord:(NSDictionary *)record completion:(void (^)(UIImage *image))completion {
+    UIImage *cached = [_images objectForKey:record[@"key"]];
+    if (cached) { completion(cached); return; }
+#ifdef FDM_TESTING
+    completion([self decodeImageForRecord:record]);
+#else
+    __weak FDMIconStore *weakSelf = self;
+    dispatch_async(_io, ^{
+        UIImage *image = [weakSelf decodeImageForRecord:record];
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(image); });
+    });
+#endif
 }
 
 - (void)markApplied:(NSString *)key source:(NSString *)source success:(BOOL)success {
@@ -309,6 +368,7 @@ static FDMIconStore *FDMSharedIconStore;
         else [self->_committed removeObject:key];
         self->_records[key] = [record copy];
         [self->_invalidated removeObject:key];
+        [self publishSnapshot];
         self->_diagnostics[key] = @{ @"key": key, @"url": FDMRedactedURL(record[@"page"]), @"kind": kind,
                                     @"source": @"producer", @"applied": @NO, @"diskCommitted": @(saved),
                                     @"error": saved ? @"" : (!encodedOK ? @"图片编码不可持久化" : room ? error.localizedDescription ?: @"写入失败" : @"新增缓存达到上限；已有文件未删除"),
@@ -364,6 +424,7 @@ static FDMIconStore *FDMSharedIconStore;
             [self->_records removeObjectForKey:related]; [self->_committed removeObject:related];
             [self->_invalidated addObject:related]; [self->_images removeObjectForKey:related]; [self->_diagnostics removeObjectForKey:related];
         }
+        [self publishSnapshot];
     });
     FDMIconChanged();
     return record;
@@ -516,33 +577,8 @@ static BOOL FDMIconCanPersistFailure(NSError *error) {
     return NO; // Truncated/cyclic attribution is not proof of a permanent site failure.
 }
 
-static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
-                             NSDictionary *context, id progress, id completed) {
-    FDMIconBinding *binding = objc_getAssociatedObject(view, &FDMViewBindingKey);
-    if (!binding || !FDMIconBindingCurrent(binding, 0)) {
-        FDMOriginalLongImage(view, selector, url, placeholder, options, context, progress, completed);
-        return;
-    }
-    FDMIconConfigureDisplay(binding, url, context);
-    binding.requested = YES;
-    NSUInteger serial = ++binding.requestSerial;
-    FDMIconCancel(binding.view);
-    NSString *source = nil;
-    NSDictionary *fallback = [[FDMIconStore shared] recordForKey:FDMIconDigest([binding.baseKey stringByAppendingString:@"|text"]) source:&source];
-    if (fallback && FDMApplyTextIcon(binding)) {
-        binding.lastSource = source;
-        [[FDMIconStore shared] markApplied:fallback[@"key"] source:source success:YES];
-        FDMLog(@"icon: hit=%@ applied=text %@", source, FDMRedactedURL(binding.page));
-        return;
-    }
-    NSDictionary *record = [[FDMIconStore shared] recordForKey:binding.entryKey source:&source];
-    UIImage *cached = [record[@"kind"] isEqual:@"bitmap"] ? [[FDMIconStore shared] imageForRecord:record] : nil;
-    if (cached && FDMApplyBitmapIcon(binding, cached, completed, url)) {
-        binding.lastSource = source;
-        [[FDMIconStore shared] markApplied:record[@"key"] source:source success:YES];
-        FDMLog(@"icon: hit=%@ applied=bitmap %@", source, FDMRedactedURL(binding.page));
-        return;
-    }
+static void FDMIconRequestNetwork(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
+                                  NSDictionary *context, id progress, id completed, FDMIconBinding *binding, NSUInteger serial) {
     FDMUICompletion original = completed;
     __weak FDMIconBinding *weakBinding = binding;
     FDMUICompletion wrap = ^(UIImage *image, NSError *error, NSInteger cacheType, NSURL *imageURL) {
@@ -569,6 +605,56 @@ static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeho
     };
     FDMLog(@"icon: hit=miss request=%lu %@", (unsigned long)serial, FDMRedactedURL(binding.page));
     FDMOriginalLongImage(view, selector, url, placeholder, options, context, progress, wrap);
+}
+
+static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
+                             NSDictionary *context, id progress, id completed) {
+    FDMIconBinding *binding = objc_getAssociatedObject(view, &FDMViewBindingKey);
+    if (!binding || !FDMIconBindingCurrent(binding, 0)) {
+        FDMOriginalLongImage(view, selector, url, placeholder, options, context, progress, completed);
+        return;
+    }
+    FDMIconConfigureDisplay(binding, url, context);
+    binding.requested = YES;
+    NSUInteger serial = ++binding.requestSerial;
+    FDMIconCancel(binding.view);
+    NSString *source = nil;
+    NSDictionary *fallback = [[FDMIconStore shared] recordForKey:FDMIconDigest([binding.baseKey stringByAppendingString:@"|text"]) source:&source];
+    if (fallback && FDMApplyTextIcon(binding)) {
+        binding.lastSource = source;
+        [[FDMIconStore shared] markApplied:fallback[@"key"] source:source success:YES];
+        FDMLog(@"icon: hit=%@ applied=text %@", source, FDMRedactedURL(binding.page));
+        return;
+    }
+    NSDictionary *record = [[FDMIconStore shared] recordForKey:binding.entryKey source:&source];
+    if ([record[@"kind"] isEqual:@"bitmap"]) {
+        UIImage *cached = [[FDMIconStore shared] imageForRecord:record];
+        if (cached && FDMApplyBitmapIcon(binding, cached, completed, url)) {
+            binding.lastSource = source;
+            [[FDMIconStore shared] markApplied:record[@"key"] source:source success:YES];
+            FDMLog(@"icon: hit=%@ applied=bitmap %@", source, FDMRedactedURL(binding.page));
+            return;
+        }
+        if (!cached) {
+            __weak FDMIconBinding *weakBinding = binding;
+            [[FDMIconStore shared] loadImageForRecord:record completion:^(UIImage *image) {
+                void (^finish)(void) = ^{
+                    FDMIconBinding *current = weakBinding;
+                    if (!FDMIconBindingCurrent(current, serial)) return;
+                    if (image && FDMApplyBitmapIcon(current, image, completed, url)) {
+                        current.lastSource = source ?: @"disk";
+                        [[FDMIconStore shared] markApplied:record[@"key"] source:current.lastSource success:YES];
+                        FDMLog(@"icon: hit=%@ applied=bitmap %@", current.lastSource, FDMRedactedURL(current.page));
+                    } else {
+                        FDMIconRequestNetwork(view, selector, url, placeholder, options, context, progress, completed, current, serial);
+                    }
+                };
+                if (NSThread.isMainThread) finish(); else dispatch_async(dispatch_get_main_queue(), finish);
+            }];
+            return;
+        }
+    }
+    FDMIconRequestNetwork(view, selector, url, placeholder, options, context, progress, completed, binding, serial);
 }
 
 static id FDMIconInternalImage(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,

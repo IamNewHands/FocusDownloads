@@ -34,6 +34,10 @@ static BOOL FDMAdBlockInstallHook(Class cls, SEL selector, IMP replacement, IMP 
     return YES;
 }
 
+@interface FDMAdBlockUpdater ()
++ (void)markAdblockUpdatedForURL:(NSString *)url models:(NSArray *)models dbUnitClass:(Class)dbUnitClass dbUtilClass:(Class)dbUtilClass;
+@end
+
 @implementation FDMAdBlockUpdater
 
 + (BOOL)isAutoUpdateEnabled {
@@ -209,12 +213,35 @@ static BOOL FDMAdBlockInstallHook(Class cls, SEL selector, IMP replacement, IMP 
             
             dispatch_group_t group = dispatch_group_create();
             __block NSInteger successCount = 0;
+            __block BOOL finished = NO;
+            void (^finish)(void) = ^{
+                if (finished) return;
+                finished = YES;
+                _fdmAdBlockUpdating = NO;
+                BOOL anyOk = NO;
+                @synchronized(urls) { anyOk = (successCount > 0); }
+                if (anyOk) {
+                    [self recordUpdateSuccessNow];
+                    FDMLog(@"adblock updater: auto-updated %ld/%lu rule(s) successfully", (long)successCount, (unsigned long)urls.count);
+                    [NSNotificationCenter.defaultCenter postNotificationName:@"kReloadAllWebViewNotification" object:nil];
+                    [NSNotificationCenter.defaultCenter postNotificationName:FDMAdBlockDidUpdateNotification object:nil];
+                } else {
+                    FDMLog(@"adblock updater: all rules failed to update");
+                }
+                if (completion) completion(anyOk, (NSUInteger)successCount);
+            };
+            // A host completion callback may never arrive; the watchdog releases the in-flight flag.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
             
             for (NSString *u in urls) {
                 dispatch_group_enter(group);
                 void (^ruleComp)(BOOL) = ^(BOOL ok) {
                     if (ok) {
                         @synchronized(urls) { successCount++; }
+                        // Host callbacks may arrive off main; database writes stay on the main queue.
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self markAdblockUpdatedForURL:u models:activeModels dbUnitClass:dbUnitClass dbUtilClass:dbUtilClass];
+                        });
                     }
                     dispatch_group_leave(group);
                 };
@@ -226,36 +253,9 @@ static BOOL FDMAdBlockInstallHook(Class cls, SEL selector, IMP replacement, IMP 
                 }
             }
             
-            // Update database updateTime for active models
-            SEL updateUnitSel = NSSelectorFromString(@"updateAdblockWithId:");
-            SEL execUnitSel = NSSelectorFromString(@"executeUnit:");
-            id dbUtil = [dbUtilClass performSelector:NSSelectorFromString(@"shareInstance")];
-            for (id model in activeModels) {
-                NSString *uuid = FDMString([model valueForKey:@"uuid"]);
-                if (uuid.length > 0 && [dbUnitClass respondsToSelector:updateUnitSel]) {
-                    @try {
-                        id updateUnit = ((id (*)(id, SEL, id))objc_msgSend)(dbUnitClass, updateUnitSel, uuid);
-                        if (updateUnit && [dbUtil respondsToSelector:execUnitSel]) {
-                            ((void (*)(id, SEL, id))objc_msgSend)(dbUtil, execUnitSel, updateUnit);
-                        }
-                    } @catch (NSException *e) {
-                        FDMLog(@"adblock updater: updateAdblockWithId exception: %@", e);
-                    }
-                }
-            }
             
             dispatch_group_notify(group, dispatch_get_main_queue(), ^{
-                _fdmAdBlockUpdating = NO;
-                BOOL anyOk = (successCount > 0);
-                if (anyOk) {
-                    [self recordUpdateSuccessNow];
-                    FDMLog(@"adblock updater: auto-updated %ld/%lu rule(s) successfully", (long)successCount, (unsigned long)urls.count);
-                    [NSNotificationCenter.defaultCenter postNotificationName:@"kReloadAllWebViewNotification" object:nil];
-                    [NSNotificationCenter.defaultCenter postNotificationName:FDMAdBlockDidUpdateNotification object:nil];
-                } else {
-                    FDMLog(@"adblock updater: all rules failed to update");
-                }
-                if (completion) completion(anyOk, (NSUInteger)successCount);
+                finish();
             });
         });
     };
@@ -269,6 +269,27 @@ static BOOL FDMAdBlockInstallHook(Class cls, SEL selector, IMP replacement, IMP 
     } else {
         _fdmAdBlockUpdating = NO;
         if (completion) completion(NO, 0);
+    }
+}
+
++ (void)markAdblockUpdatedForURL:(NSString *)url models:(NSArray *)models dbUnitClass:(Class)dbUnitClass dbUtilClass:(Class)dbUtilClass {
+    if (!url.length || !dbUnitClass || !dbUtilClass) return;
+    SEL updateUnitSel = NSSelectorFromString(@"updateAdblockWithId:");
+    if (![dbUnitClass respondsToSelector:updateUnitSel]) return;
+    SEL execUnitSel = NSSelectorFromString(@"executeUnit:");
+    id dbUtil = [dbUtilClass performSelector:NSSelectorFromString(@"shareInstance")];
+    if (![dbUtil respondsToSelector:execUnitSel]) return;
+    for (id model in models) {
+        NSString *modelURL = FDMString([model valueForKey:@"url"]);
+        if (![modelURL isEqual:url]) continue;
+        NSString *uuid = FDMString([model valueForKey:@"uuid"]);
+        if (!uuid.length) continue;
+        @try {
+            id updateUnit = ((id (*)(id, SEL, id))objc_msgSend)(dbUnitClass, updateUnitSel, uuid);
+            if (updateUnit) ((void (*)(id, SEL, id))objc_msgSend)(dbUtil, execUnitSel, updateUnit);
+        } @catch (NSException *e) {
+            FDMLog(@"adblock updater: updateAdblockWithId exception: %@", e);
+        }
     }
 }
 
