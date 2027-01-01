@@ -106,6 +106,7 @@ static NSString *FDMNavURL(NSString *path) {
 @property (nonatomic) BOOL originalReaderCalled;
 @property (nonatomic, strong) id enteredReaderModel;
 @property (nonatomic, strong) UIView *readerButton;
+@property (nonatomic) BOOL isInReader;
 @end
 @implementation PandaWebView
 - (void)applyWebScaleForCurrentURL {}
@@ -517,6 +518,14 @@ static void FDMTestReaderPolicyInheritance(void) {
     [webView readerDetectorNotification:note];
     FDMNavCheck(webView.originalReaderCalled, @"host reader detector must run before inherited auto entry");
     FDMNavCheck(webView.enteredReaderModel == model, @"enabledReader YES must inherit auto instead of only showing the reader pill");
+
+    // Already reading: page turns fire the detector again and must not re-enter (would flash).
+    webView.isInReader = YES;
+    webView.originalReaderCalled = NO; webView.enteredReaderModel = nil;
+    [webView readerDetectorNotification:note];
+    FDMNavCheck(webView.originalReaderCalled, @"host detector still runs while already in reader");
+    FDMNavCheck(webView.enteredReaderModel == nil, @"page turn inside reader must not call enterReaderWithModel again");
+    webView.isInReader = NO;
 
     // Explicit site OFF still suppresses both the host detector and FocusDM auto entry.
     FDMSetPolicy(origin, @{FDMPolicyReader: @"off"});

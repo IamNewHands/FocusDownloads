@@ -108,10 +108,16 @@ static NSDictionary *FDMIconBlockedDiagnostic(NSDictionary *record) {
 - (NSUInteger)epochForBase:(NSString *)base;
 - (NSArray<NSDictionary *> *)diagnostics;
 - (NSDictionary *)invalidateEntry:(NSString *)key;
+- (BOOL)ready;
+- (void)whenReady:(dispatch_block_t)block;
 - (void)flush;
 @end
 
 static FDMIconStore *FDMSharedIconStore;
+#ifdef FDM_TESTING
+static BOOL FDMAsyncIconWarmForTesting = NO;
+static dispatch_semaphore_t FDMAsyncWarmGate;
+#endif
 @implementation FDMIconStore {
     NSCache *_images;
     NSMutableDictionary *_records;
@@ -130,6 +136,8 @@ static FDMIconStore *FDMSharedIconStore;
     NSSet *_snapshotCommitted;
     NSSet *_snapshotInvalidated;
     NSSet *_snapshotBlocked;
+    BOOL _ready;
+    NSMutableArray<dispatch_block_t> *_readyBlocks;
 }
 
 + (instancetype)shared {
@@ -154,7 +162,42 @@ static FDMIconStore *FDMSharedIconStore;
     [_snapshotLock unlock];
 }
 
+- (BOOL)ready {
+    [_snapshotLock lock];
+    BOOL value = _ready;
+    [_snapshotLock unlock];
+    return value;
+}
+
+- (void)markReady {
+    NSArray<dispatch_block_t> *blocks = nil;
+    [_snapshotLock lock];
+    if (!_ready) {
+        _ready = YES;
+        blocks = [_readyBlocks copy];
+        [_readyBlocks removeAllObjects];
+    }
+    [_snapshotLock unlock];
+    if (!blocks.count) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (dispatch_block_t block in blocks) block();
+    });
+}
+
+- (void)whenReady:(dispatch_block_t)block {
+    if (!block) return;
+    BOOL callNow = NO;
+    [_snapshotLock lock];
+    if (_ready) callNow = YES; else [_readyBlocks addObject:[block copy]];
+    [_snapshotLock unlock];
+    if (callNow) block();
+}
+
 - (void)loadFromDisk {
+#ifdef FDM_TESTING
+    dispatch_semaphore_t gate = FDMAsyncWarmGate;
+    if (gate) dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+#endif
     // One directory pass. Epoch journals are read before the image records that
     // reference them, so a second full listing and its extra stat/read round is
     // not needed.
@@ -187,6 +230,7 @@ static FDMIconStore *FDMSharedIconStore;
         }
     }
     [self publishSnapshot];
+    [self markReady];
 }
 
 - (instancetype)init {
@@ -197,17 +241,20 @@ static FDMIconStore *FDMSharedIconStore;
         _snapshotLock = [NSLock new];
         _snapshotRecords = @{}; _snapshotEpochs = @{};
         _snapshotCommitted = [NSSet set]; _snapshotInvalidated = [NSSet set]; _snapshotBlocked = [NSSet set];
+        _ready = NO; _readyBlocks = [NSMutableArray new];
         _directory = FDMDirectory(@"FocusDM/icons-v19");
         _io = dispatch_queue_create("FocusDM.icons.storage", DISPATCH_QUEUE_SERIAL);
         _queueIdentity = &_queueIdentity;
         dispatch_queue_set_specific(_io, _queueIdentity, _queueIdentity, NULL);
 #ifdef FDM_TESTING
-        dispatch_sync(_io, ^{ [self loadFromDisk]; });
-#else
+        if (!FDMAsyncIconWarmForTesting) {
+            dispatch_sync(_io, ^{ [self loadFromDisk]; });
+            return self;
+        }
+#endif
         // Warm the cache off the main thread; bindings read the published snapshot without waiting.
         __weak FDMIconStore *weakSelf = self;
         dispatch_async(_io, ^{ [weakSelf loadFromDisk]; });
-#endif
     }
     return self;
 }
@@ -607,17 +654,10 @@ static void FDMIconRequestNetwork(id view, SEL selector, NSURL *url, UIImage *pl
     FDMOriginalLongImage(view, selector, url, placeholder, options, context, progress, wrap);
 }
 
-static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
-                             NSDictionary *context, id progress, id completed) {
-    FDMIconBinding *binding = objc_getAssociatedObject(view, &FDMViewBindingKey);
-    if (!binding || !FDMIconBindingCurrent(binding, 0)) {
-        FDMOriginalLongImage(view, selector, url, placeholder, options, context, progress, completed);
-        return;
-    }
-    FDMIconConfigureDisplay(binding, url, context);
-    binding.requested = YES;
-    NSUInteger serial = ++binding.requestSerial;
-    FDMIconCancel(binding.view);
+// Resolves one binding against the published snapshot: typed cache hit first, network only on a true miss.
+static void FDMIconResolveCachedOrNetwork(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
+                                          NSDictionary *context, id progress, id completed, FDMIconBinding *binding, NSUInteger serial) {
+    if (!FDMIconBindingCurrent(binding, serial)) return;
     NSString *source = nil;
     NSDictionary *fallback = [[FDMIconStore shared] recordForKey:FDMIconDigest([binding.baseKey stringByAppendingString:@"|text"]) source:&source];
     if (fallback && FDMApplyTextIcon(binding)) {
@@ -655,6 +695,33 @@ static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeho
         }
     }
     FDMIconRequestNetwork(view, selector, url, placeholder, options, context, progress, completed, binding, serial);
+}
+
+static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
+                             NSDictionary *context, id progress, id completed) {
+    FDMIconBinding *binding = objc_getAssociatedObject(view, &FDMViewBindingKey);
+    if (!binding || !FDMIconBindingCurrent(binding, 0)) {
+        FDMOriginalLongImage(view, selector, url, placeholder, options, context, progress, completed);
+        return;
+    }
+    FDMIconConfigureDisplay(binding, url, context);
+    binding.requested = YES;
+    NSUInteger serial = ++binding.requestSerial;
+    FDMIconCancel(binding.view);
+    FDMIconStore *store = [FDMIconStore shared];
+    if (![store ready]) {
+        // Cold start warms the disk index on a background queue. An empty snapshot before that
+        // load finishes is not a cache miss; defer resolution until the published snapshot is ready.
+        __weak FDMIconBinding *weakBinding = binding;
+        [store whenReady:^{
+            FDMIconBinding *current = weakBinding;
+            if (!FDMIconBindingCurrent(current, serial)) return;
+            current.cacheEpoch = [[FDMIconStore shared] epochForBase:current.baseKey];
+            FDMIconResolveCachedOrNetwork(view, selector, url, placeholder, options, context, progress, completed, current, serial);
+        }];
+        return;
+    }
+    FDMIconResolveCachedOrNetwork(view, selector, url, placeholder, options, context, progress, completed, binding, serial);
 }
 
 static id FDMIconInternalImage(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
@@ -860,8 +927,26 @@ void FDMRefreshIcon(NSString *entryKey) {
 #ifdef FDM_TESTING
 void FDMReloadIconStoreForTesting(void) {
     NSCAssert(NSThread.isMainThread, @"Icon tests require UIKit main thread");
+    FDMAsyncIconWarmForTesting = NO;
+    dispatch_semaphore_t gate = FDMAsyncWarmGate;
+    FDMAsyncWarmGate = nil;
+    if (gate) dispatch_semaphore_signal(gate);
     [FDMSharedIconStore flush];
     FDMSharedIconStore = [FDMIconStore new];
+}
+void FDMReloadIconStoreForTestingAsync(void) {
+    NSCAssert(NSThread.isMainThread, @"Icon tests require UIKit main thread");
+    [FDMSharedIconStore flush];
+    FDMAsyncIconWarmForTesting = YES;
+    FDMAsyncWarmGate = dispatch_semaphore_create(0);
+    FDMSharedIconStore = [FDMIconStore new];
+}
+void FDMDrainIconWarmForTesting(void) {
+    NSCAssert(NSThread.isMainThread, @"Icon tests require UIKit main thread");
+    dispatch_semaphore_t gate = FDMAsyncWarmGate;
+    FDMAsyncWarmGate = nil;
+    if (gate) dispatch_semaphore_signal(gate);
+    [FDMSharedIconStore flush];
 }
 NSString *FDMIconEntryKeyForTesting(id owner) {
     FDMIconBinding *binding = objc_getAssociatedObject(owner, &FDMOwnerBindingKey);

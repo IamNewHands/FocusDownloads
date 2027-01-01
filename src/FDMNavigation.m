@@ -326,6 +326,10 @@ static void FDMReaderDetected(id self, SEL selector, NSNotification *notificatio
         UIView *button = FDMValue(webView, @"readerButton"); button.hidden = YES; return;
     }
     if (FDMNavOriginalReader) ((void (*)(id, SEL, id))FDMNavOriginalReader)(self, selector, notification);
+    // A page turn inside Focus reader fires another detector notification. Re-entering rebuilds
+    // the reader view and flashes the normal page, so leave an already-reading web view alone.
+    SEL inReaderSelector = NSSelectorFromString(@"isInReader");
+    if ([webView respondsToSelector:inReaderSelector] && ((BOOL (*)(id, SEL))objc_msgSend)(webView, inReaderSelector)) return;
     // No site override inherits the host global: enabledReader YES means auto. Reading only the
     // per-origin entry made the global "开启阅读模式" switch merely show the pill, never enter.
     NSString *reader = FDMPolicyEffectiveValue(entry, FDMPolicyReader, FDMPolicyGlobalBaseline());
