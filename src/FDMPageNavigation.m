@@ -24,6 +24,8 @@ BOOL FDMIsOwnedPage(UIViewController *page) {
         [page isKindOfClass:FDMSitePoliciesViewController.class] ||
         [page isKindOfClass:FDMSitePolicyEditViewController.class] ||
         [page isKindOfClass:FDMBackupViewController.class] ||
+        [page isKindOfClass:FDMPasswordsViewController.class] ||
+        [page isKindOfClass:FDMPasswordEditViewController.class] ||
         [NSStringFromClass(page.class) isEqual:@"FDMURLInputController"] ||
         [NSStringFromClass(page.class) isEqual:@"FDMIconDiagnosticsViewController"];
 }

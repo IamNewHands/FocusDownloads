@@ -69,15 +69,15 @@ static SettingModel *FDMSettingsFixtureRow(NSString *title, int type, NSString *
 
 static void FDMAssertSettingsEntries(SettingViewController *settings) {
     NSArray *rows = settings.model[1];
-    NSCAssert(rows.count == 4, @"one ordinary host row plus exactly three additions");
-    NSArray *titles = @[@"下载管理", @"网站规则", @"数据备份"];
-    NSArray *links = @[@"focusdm://downloads", @"focusdm://site-policies", @"focusdm://backup"];
+    NSCAssert(rows.count == 5, @"one ordinary host row plus exactly four additions");
+    NSArray *titles = @[@"下载管理", @"网站规则", @"密码管理", @"数据备份"];
+    NSArray *links = @[@"focusdm://downloads", @"focusdm://site-policies", @"focusdm://passwords", @"focusdm://backup"];
     for (NSUInteger index = 0; index < rows.count; index++) {
         SettingModel *row = rows[index];
         NSCAssert(row.isFirstInSection == (index == 0) && row.isLastInSection == (index + 1 == rows.count), @"native section corners reflect final positions");
         if (!index) continue;
         NSCAssert(row.type != 0 && row.type != 17, @"new rows take the native SettingCell branch, never VIP/recommendation");
-        NSCAssert([row.title isEqual:titles[index - 1]] && [row.link isEqual:links[index - 1]], @"all three visible titles route independently");
+        NSCAssert([row.title isEqual:titles[index - 1]] && [row.link isEqual:links[index - 1]], @"all four visible titles route independently");
         NSCAssert([row.imageName isEqual:@"fixture-icon"] && [row.imageBackgroundColor isEqual:@"#66BB66"], @"ordinary row with no link supplies native icon styling");
         NSCAssert(!row.content.length, @"no stale native setting value is copied");
     }
@@ -118,8 +118,8 @@ void FDMRunSettingsRegressionTests(void) {
 
     FDMSettingsNavigationFixture *navigation = [[FDMSettingsNavigationFixture alloc] initWithRootViewController:settings];
     navigation.capturePush = YES;
-    NSArray *pageClasses = @[FDMDownloadsViewController.class, FDMSitePoliciesViewController.class, FDMBackupViewController.class];
-    for (NSUInteger index = 0; index < 3; index++) {
+    NSArray *pageClasses = @[FDMDownloadsViewController.class, FDMSitePoliciesViewController.class, FDMPasswordsViewController.class, FDMBackupViewController.class];
+    for (NSUInteger index = 0; index < 4; index++) {
         [settings tableView:settings.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:index + 1 inSection:1]];
         NSCAssert([navigation.lastPage isKindOfClass:pageClasses[index]] && navigation.lastAnimated, @"each injected row keeps native animated push");
     }

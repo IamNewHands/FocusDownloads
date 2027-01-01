@@ -19,4 +19,12 @@ NS_ASSUME_NONNULL_BEGIN
 @interface FDMBackupViewController : UITableViewController
 @end
 
+// 已保存密码管理：查看、手工新增、修改、删除（宿主 PasswordManager 的本地保存记录）。
+@interface FDMPasswordsViewController : UITableViewController
+@end
+
+@interface FDMPasswordEditViewController : UITableViewController
+- (instancetype)initWithPassword:(nullable NSDictionary<NSString *, NSString *> *)password;
+@end
+
 NS_ASSUME_NONNULL_END

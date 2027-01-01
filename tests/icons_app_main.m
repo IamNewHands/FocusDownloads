@@ -5,6 +5,7 @@ void FDMRunIconRegressionTests(void);
 void FDMRunFormRegressionTests(void);
 void FDMRunSettingsRegressionTests(void);
 void FDMRunDownloadUIRegressionTests(void);
+void FDMRunPasswordRegressionTests(void);
 void FDMRunPageNavigationRegressionTests(void (^completion)(NSException *));
 
 static void FDMFinishSimulatorRegression(NSException *exception) {
@@ -33,6 +34,7 @@ static void FDMFinishSimulatorRegression(NSException *exception) {
             FDMRunFormRegressionTests();
             FDMRunSettingsRegressionTests();
             FDMRunDownloadUIRegressionTests();
+            FDMRunPasswordRegressionTests();
             FDMRunPageNavigationRegressionTests(^(NSException *exception) {
                 FDMFinishSimulatorRegression(exception);
             });

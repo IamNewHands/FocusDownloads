@@ -19,6 +19,7 @@
 
 static NSString *const FDMDownloadsLink = @"focusdm://downloads";
 static NSString *const FDMSitePoliciesLink = @"focusdm://site-policies";
+static NSString *const FDMPasswordsLink = @"focusdm://passwords";
 static NSString *const FDMBackupLink = @"focusdm://backup";
 static IMP FDMOriginalSettingsAppear;
 static IMP FDMOriginalSettingsUpdate;
@@ -85,11 +86,12 @@ static NSString *FDMHeaderTitle(id header) {
 static NSArray<NSDictionary *> *FDMSettingsEntries(void) {
     return @[@{@"title": @"下载管理", @"link": FDMDownloadsLink},
              @{@"title": @"网站规则", @"link": FDMSitePoliciesLink},
+             @{@"title": @"密码管理", @"link": FDMPasswordsLink},
              @{@"title": @"数据备份", @"link": FDMBackupLink}];
 }
 
 static BOOL FDMIsSettingsLink(NSString *link) {
-    return [link isEqual:FDMDownloadsLink] || [link isEqual:FDMSitePoliciesLink] || [link isEqual:FDMBackupLink];
+    return [link isEqual:FDMDownloadsLink] || [link isEqual:FDMSitePoliciesLink] || [link isEqual:FDMPasswordsLink] || [link isEqual:FDMBackupLink];
 }
 
 static BOOL FDMSetSettingsValue(id row, NSString *key, id value) {
@@ -273,6 +275,7 @@ static void FDMEnsureSettingsRows(UIViewController *controller) {
 static UIViewController *FDMPageForLink(NSString *link) {
     if ([link isEqual:FDMDownloadsLink]) return [[FDMDownloadsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     if ([link isEqual:FDMSitePoliciesLink]) return [[FDMSitePoliciesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    if ([link isEqual:FDMPasswordsLink]) return [[FDMPasswordsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     if ([link isEqual:FDMBackupLink]) return [[FDMBackupViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     return nil;
 }
