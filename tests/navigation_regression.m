@@ -103,11 +103,15 @@ static NSString *FDMNavURL(NSString *path) {
 
 // A real WKWebView subclass so pageZoom/rule-list hooks run against real WebKit state.
 @interface PandaWebView : WKWebView
+@property (nonatomic) BOOL originalReaderCalled;
+@property (nonatomic, strong) id enteredReaderModel;
+@property (nonatomic, strong) UIView *readerButton;
 @end
 @implementation PandaWebView
 - (void)applyWebScaleForCurrentURL {}
 - (void)updateRuleListIfNeedWithUrl:(id)url {}
-- (void)readerDetectorNotification:(NSNotification *)note {}
+- (void)readerDetectorNotification:(NSNotification *)note { self.originalReaderCalled = YES; }
+- (void)enterReaderWithModel:(id)model { self.enteredReaderModel = model; }
 @end
 
 // The mandatory script engine. Its loader must keep running even when page JavaScript is off:
@@ -166,6 +170,32 @@ static NSString *FDMNavURL(NSString *path) {
 @implementation FDMFakeFrame
 - (NSURLRequest *)request { return self.fakeRequest; }
 - (BOOL)isMainFrame { return self.fakeMainFrame; }
+@end
+
+// Host reader preference and article model surfaces read by FocusDM.
+@interface FDMFakeReaderModel : NSObject
+@property (nonatomic, copy) NSString *currentUrl;
+@property (nonatomic) BOOL isReaderModeAvailable;
+@end
+@implementation FDMFakeReaderModel
+@end
+
+@interface FDMPreferenceItems : NSObject
+@property (nonatomic) BOOL enabledReader;
+@end
+@implementation FDMPreferenceItems
+@end
+
+@interface PreferenceManager : NSObject
+@property (nonatomic, strong) FDMPreferenceItems *items;
++ (instancetype)shareInstance;
+@end
+@implementation PreferenceManager
++ (instancetype)shareInstance {
+    static id shared; static dispatch_once_t once;
+    dispatch_once(&once, ^{ PreferenceManager *manager = [self new]; manager.items = [FDMPreferenceItems new]; shared = manager; });
+    return shared;
+}
 @end
 
 #pragma mark - helpers
@@ -466,6 +496,48 @@ static void FDMTestTemporaryOffAndMenu(void) {
     [FDMSitePolicyStore.shared resetOrigin:origin error:nil];
 }
 
+// Reader detection must honor the same inherited baseline the site-policy UI displays.
+static void FDMTestReaderPolicyInheritance(void) {
+    NSString *origin = FDMNormalizedOrigin(FDMTOrigin);
+    [FDMSitePolicyStore.shared resetOrigin:origin error:nil];
+    PandaWebView *webView = FDMNewWebView();
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:FDMNavURL(@"/plain.html")]]];
+    FDMNavCheck(FDMNavWait(20, ^BOOL {
+        return [objc_getAssociatedObject(webView, @selector(webView:didFinishNavigation:)) boolValue];
+    }), @"reader policy fixture did not load");
+    PreferenceManager *preferences = (id)[PreferenceManager shareInstance];
+    FDMFakeReaderModel *model = [FDMFakeReaderModel new];
+    model.currentUrl = FDMNavURL(@"/article.html");
+    model.isReaderModeAvailable = YES;
+    NSNotification *note = [NSNotification notificationWithName:@"FDMReaderRegression" object:model userInfo:@{@"webView": webView}];
+
+    // Global reader ON + no site override => inherited auto: original detector runs, then article enters.
+    preferences.items.enabledReader = YES;
+    webView.originalReaderCalled = NO; webView.enteredReaderModel = nil;
+    [webView readerDetectorNotification:note];
+    FDMNavCheck(webView.originalReaderCalled, @"host reader detector must run before inherited auto entry");
+    FDMNavCheck(webView.enteredReaderModel == model, @"enabledReader YES must inherit auto instead of only showing the reader pill");
+
+    // Explicit site OFF still suppresses both the host detector and FocusDM auto entry.
+    FDMSetPolicy(origin, @{FDMPolicyReader: @"off"});
+    webView.originalReaderCalled = NO; webView.enteredReaderModel = nil;
+    webView.readerButton = [UIView new]; webView.readerButton.hidden = NO;
+    [webView readerDetectorNotification:note];
+    FDMNavCheck(!webView.originalReaderCalled && webView.enteredReaderModel == nil && webView.readerButton.hidden,
+                @"site reader off must hide the pill and never enter");
+
+    // Global reader OFF + no override still forwards to the host and never auto enters.
+    [FDMSitePolicyStore.shared resetOrigin:origin error:nil];
+    preferences.items.enabledReader = NO;
+    webView.originalReaderCalled = NO; webView.enteredReaderModel = nil;
+    [webView readerDetectorNotification:note];
+    FDMNavCheck(webView.originalReaderCalled && webView.enteredReaderModel == nil,
+                @"global reader off must leave cleanup to the host and not auto enter");
+
+    preferences.items.enabledReader = YES;
+    [FDMSitePolicyStore.shared resetOrigin:origin error:nil];
+}
+
 // Selected image GETs are new user actions through the original data store; they do not replay POST.
 static void FDMTestSelectedImages(void) {
     PandaWebView *source = FDMNewWebView();
@@ -529,5 +601,6 @@ void FDMRunNavigationRegression(NSString *origin) {
     FDMTestSitePreferences();
     FDMTestMediaPermission();
     FDMTestTemporaryOffAndMenu();
+    FDMTestReaderPolicyInheritance();
     FDMTestBackupCategoryUI();
 }

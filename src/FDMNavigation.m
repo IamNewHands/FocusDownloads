@@ -326,7 +326,10 @@ static void FDMReaderDetected(id self, SEL selector, NSNotification *notificatio
         UIView *button = FDMValue(webView, @"readerButton"); button.hidden = YES; return;
     }
     if (FDMNavOriginalReader) ((void (*)(id, SEL, id))FDMNavOriginalReader)(self, selector, notification);
-    if (![entry[FDMPolicyReader] isEqual:@"auto"] || notification.userInfo[@"webView"] != webView) return;
+    // No site override inherits the host global: enabledReader YES means auto. Reading only the
+    // per-origin entry made the global "开启阅读模式" switch merely show the pill, never enter.
+    NSString *reader = FDMPolicyEffectiveValue(entry, FDMPolicyReader, FDMPolicyGlobalBaseline());
+    if (![reader isEqual:@"auto"] || notification.userInfo[@"webView"] != webView) return;
     id model = notification.object;
     NSURL *articleURL = [NSURL URLWithString:FDMString(FDMValue(model, @"currentUrl")) ?: @""];
     if (![FDMOriginForURL(articleURL) isEqual:FDMOriginForURL(webView.URL)] || ![FDMValue(model, @"isReaderModeAvailable") boolValue]) return;
