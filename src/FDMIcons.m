@@ -708,13 +708,15 @@ static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeho
     binding.requested = YES;
     NSUInteger serial = ++binding.requestSerial;
     FDMIconCancel(binding.view);
+    // SDWebImage callers hand us stack blocks. Any path that can outlive this call (cold-start deferral
+    // or an asynchronous disk decode) captures progress/completed by id, which only retains and does not
+    // copy a stack block. Heap-copy them once here so every downstream capture stays valid.
+    id progressBlock = progress ? [progress copy] : nil;
+    id completedBlock = completed ? [completed copy] : nil;
     FDMIconStore *store = [FDMIconStore shared];
     if (![store ready]) {
         // Cold start warms the disk index on a background queue. An empty snapshot before that
         // load finishes is not a cache miss; defer resolution until the published snapshot is ready.
-        // Callers may hand us stack blocks; copy them now so they survive the original call frame.
-        id progressBlock = progress ? [progress copy] : nil;
-        id completedBlock = completed ? [completed copy] : nil;
         __weak FDMIconBinding *weakBinding = binding;
         [store whenReady:^{
             FDMIconBinding *current = weakBinding;
@@ -724,7 +726,7 @@ static void FDMIconLongImage(id view, SEL selector, NSURL *url, UIImage *placeho
         }];
         return;
     }
-    FDMIconResolveCachedOrNetwork(view, selector, url, placeholder, options, context, progress, completed, binding, serial);
+    FDMIconResolveCachedOrNetwork(view, selector, url, placeholder, options, context, progressBlock, completedBlock, binding, serial);
 }
 
 static id FDMIconInternalImage(id view, SEL selector, NSURL *url, UIImage *placeholder, NSUInteger options,
